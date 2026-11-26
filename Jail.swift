@@ -45,10 +45,10 @@ var jailEnabled = true
 // so integration sees only hand movement, otherwise our own warps feed back
 // and the cursor rockets away.
 var pendingWarp = CGPoint.zero
-// refresh() held off engaging because the left button is down from a press
-// outside the clamp (a title-bar drag). Latched until the release: the tap's
-// mouse-up hook refreshes so the cursor snaps into the game on release
-// instead of at the next timer tick.
+// refresh() held off engaging because the left button was down when it
+// would have engaged (a title-bar drag that activated the game). Ends at the
+// release: the tap's mouse-up hook refreshes so the cursor snaps into the
+// game on release instead of at the next timer tick.
 var engageDeferred = false
 
 // One attribute read with the failure kinds the callers need apart: missing
@@ -297,13 +297,13 @@ func refresh(leftReleased: Bool = false) {
     }
     guard let area = clampArea else { return }
     if !engaged {
-        // The session state also ends a latched deferral whose release the
-        // tap missed (disabled by timeout across the mouse-up).
-        let held = !leftReleased
+        // Any press held at engagement defers until its release. A title-bar
+        // press activating the game must not engage mid-drag, and neither the
+        // cursor nor the press point says where it is: the window is moving
+        // and its read lags behind. The session state also ends a deferral
+        // whose release the tap missed (disabled by timeout across the mouse-up).
+        engageDeferred = !leftReleased
             && CGEventSource.buttonState(.combinedSessionState, button: .left)
-        let loc = held ? cursorLocation() : .zero
-        engageDeferred = shouldDeferEngage(deferred: engageDeferred, leftButtonHeld: held,
-                                           cursor: loc, area: area)
         // Skip the disassociate below: while not engaged it would freeze the
         // cursor mid-drag. The tap still needs reviving, for the mouse-up hook.
         if engageDeferred { return revive(tap) }
