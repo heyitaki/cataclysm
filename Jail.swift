@@ -298,7 +298,10 @@ func setEngaged(_ on: Bool) {
         // way every later warp does and pendingWarp stays honest.
         CGAssociateMouseAndMouseCursorPosition(0)
         let loc = cursorLocation()
-        let target = clampArea.map { $0.clamped(loc) } ?? loc
+        // Whole points: the warp drops any fraction, which would leave the
+        // drawn cursor off virtualPos for the whole engagement.
+        let whole = CGPoint(x: loc.x.rounded(), y: loc.y.rounded())
+        let target = clampArea.map { $0.clamped(whole) } ?? whole
         virtualPos = target
         pendingWarp = CGPoint(x: target.x - loc.x, y: target.y - loc.y)
         CGWarpMouseCursorPosition(virtualPos)

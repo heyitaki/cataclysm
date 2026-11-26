@@ -33,22 +33,18 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     guard engaged, let area = clampArea,
           event.getIntegerValueField(.eventSourceUserData) != bandClickTag
     else { return Unmanaged.passUnretained(event) }
-    // Every tapped type must consume pendingWarp: clicks carry delta fields
-    // too, and a warp displacement can fold into whichever event comes next.
-    let dx = CGFloat(event.getDoubleValueField(.mouseEventDeltaX)) - pendingWarp.x
-    let dy = CGFloat(event.getDoubleValueField(.mouseEventDeltaY)) - pendingWarp.y
+    let raw = CGPoint(x: event.getDoubleValueField(.mouseEventDeltaX),
+                      y: event.getDoubleValueField(.mouseEventDeltaY))
+    let split = handMotion(raw: raw, pendingWarp: pendingWarp, button: buttonTypes.contains(type))
     let old = virtualPos
-    virtualPos = area.clamped(CGPoint(x: old.x + dx, y: old.y + dy))
+    virtualPos = area.clamped(CGPoint(x: old.x + split.motion.x, y: old.y + split.motion.y))
     let applied = CGPoint(x: virtualPos.x - old.x, y: virtualPos.y - old.y)
-    // plain assignment is correct only because the accumulated value was
-    // consumed into dx/dy above
-    pendingWarp = applied
+    pendingWarp = CGPoint(x: split.unconsumed.x + applied.x, y: split.unconsumed.y + applied.y)
     // Warp every event: a stray re-association is undetectable, since a cursor
     // position read still returns what we last wrote, and at a corner both axes
     // pin, so a change-gated warp would never fire where the cursor leaks.
-    // The exception is a press or release that moved nothing: the warp drops
-    // the fraction of a point, so it would nudge a still cursor off the
-    // fractional position its last move drew it at.
+    // A press or release that moved nothing skips it: the cursor is already
+    // where the last move drew it.
     if applied != .zero || !buttonTypes.contains(type) {
         CGWarpMouseCursorPosition(virtualPos)
     }

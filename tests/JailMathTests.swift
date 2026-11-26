@@ -37,6 +37,7 @@ struct JailMathTests {
         resizeZoneTests()
         clickShiftTests()
         cornerRadiusTests()
+        handMotionTests()
         print("\(passed) passed, \(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }
@@ -150,6 +151,19 @@ struct JailMathTests {
         checkEq(mode(standard: true, closeButton: true, fullScreen: true), .fullscreen,
                 "AX fullscreen flag outranks chrome")
         checkEq(mode(fullScreen: true), .fullscreen, "AX fullscreen flag alone is fullscreen")
+    }
+
+    static func handMotionTests() {
+        let pending = CGPoint(x: 0, y: 2)
+        let move = handMotion(raw: CGPoint(x: 1, y: 2), pendingWarp: pending, button: false)
+        checkEq(move.motion, CGPoint(x: 1, y: 0), "a move's raw delta minus the folded warp is hand motion")
+        checkEq(move.unconsumed, CGPoint.zero, "a move always consumes the pending warp")
+        let still = handMotion(raw: .zero, pendingWarp: pending, button: true)
+        checkEq(still.motion, CGPoint.zero, "a click without the fold does not move the cursor")
+        checkEq(still.unconsumed, pending, "a click without the fold leaves it for the next move")
+        let carried = handMotion(raw: pending, pendingWarp: pending, button: true)
+        checkEq(carried.motion, CGPoint.zero, "a click carrying the fold does not move the cursor")
+        checkEq(carried.unconsumed, CGPoint.zero, "a click carrying the fold consumes it")
     }
 
     // The jail's arc comes from the window server's corner radii. Before
