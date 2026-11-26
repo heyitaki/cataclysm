@@ -46,7 +46,12 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     // Warp every event: a stray re-association is undetectable, since a cursor
     // position read still returns what we last wrote, and at a corner both axes
     // pin, so a change-gated warp would never fire where the cursor leaks.
-    CGWarpMouseCursorPosition(virtualPos)
+    // The exception is a press or release that moved nothing: the warp drops
+    // the fraction of a point, so it would nudge a still cursor off the
+    // fractional position its last move drew it at.
+    if applied != .zero || !buttonTypes.contains(type) {
+        CGWarpMouseCursorPosition(virtualPos)
+    }
 
     // A press in a hidden native bar would arm a window drag (and a
     // double-click would run the system action), so it is withheld. To
@@ -87,6 +92,9 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     event.setDoubleValueField(.mouseEventDeltaY, value: Double(applied.y))
     return Unmanaged.passUnretained(event)
 }
+
+let buttonTypes: Set<CGEventType> = [.leftMouseDown, .leftMouseUp, .rightMouseDown,
+                                     .rightMouseUp, .otherMouseDown, .otherMouseUp]
 
 // Tags the replayed click so the tap passes it through untouched.
 let bandClickTag: Int64 = 0x63_6c_61_6d
