@@ -1,7 +1,8 @@
-// Pure jail geometry: the rounded-rect clamp, the title-bar inference, and
-// the display-mode classification. CoreGraphics-only (no AppKit, no AX) so
-// the test harness can pin the corner projection, ratio-table math, and mode
-// rules; the AX measurement and engagement state live in Jail.swift.
+// Pure jail geometry: the rect clamp and its rounded click corners, the
+// title-bar inference, and the display-mode classification. CoreGraphics-only
+// (no AppKit, no AX) so the test harness can pin the corner projection,
+// ratio-table math, and mode rules. The AX measurement and engagement state
+// live in Jail.swift.
 
 import CoreGraphics
 import Foundation
@@ -60,7 +61,7 @@ func resizeZones(border: Double?, corner: Double?, cornerNW: Double?,
 // Built once per frame refresh, so a radius can never describe a rect that has
 // moved on. The top arc is shrunk by the title bar the rect already excludes: a
 // circle that much smaller is internally tangent to the real one, so it can only
-// hold the cursor further inside the window.
+// pull clicks further inside the window.
 struct Clamp {
     let rect: CGRect
     let frame: CGRect
@@ -167,7 +168,7 @@ struct Clamp {
 //   bar unless the app draws its own.
 // - borderless: a bare window at the game resolution (League centres it on the
 //   display). No title bar and sharp corners, so the clamp is the plain rect;
-//   a radius here would wall the cursor off the minimap corner.
+//   a radius here would pull clicks off the minimap corner.
 // - fullscreen: native fullscreen (the AX flag), where the game confines the
 //   cursor itself and a second capture on top would fight its warps. The
 //   jail releases.
@@ -236,10 +237,9 @@ func jailClamp(mode: WindowMode, frame: CGRect, closeButton: CGRect?,
                cornerRadius: CGFloat, zones: ResizeZones = .none,
                ownTitleBar: Bool = false) -> Clamp? {
     let windowed = mode == .windowed
-    let titleBar = windowed && !ownTitleBar
-        ? inferredTitleBarHeight(closeButton: closeButton, frame: frame) : 0
-    let dragBand = windowed && ownTitleBar
-        ? inferredTitleBarHeight(closeButton: closeButton, frame: frame) : 0
+    let bar = windowed ? inferredTitleBarHeight(closeButton: closeButton, frame: frame) : 0
+    let titleBar = ownTitleBar ? 0 : bar
+    let dragBand = ownTitleBar ? bar : 0
     var rect = frame
     rect.origin.y += titleBar
     rect.size.height -= titleBar

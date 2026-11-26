@@ -1,5 +1,5 @@
-// Harness for the pure jail geometry (JailMath.swift): the rounded-rect
-// clamp's corner projection, radius capping, title-bar shrink, the
+// Harness for the pure jail geometry (JailMath.swift): the rect clamp,
+// the click corner projection, radius capping, title-bar shrink, the
 // title-bar inference rules, the display-mode classification, and the
 // window-server fallback's window selection. Pure functions, no AX, no
 // windows.
@@ -53,7 +53,7 @@ struct JailMathTests {
         checkEq(c.clamped(CGPoint(x: 50, y: -20)), CGPoint(x: 50, y: 0),
                 "top overshoot clamps to the top")
         // On the rect corner but inside the arc's quadrant guard on one axis.
-        checkEq(c.clamped(CGPoint(x: 95, y: 50)), CGPoint(x: 95, y: 50),
+        checkEq(c.clampedClick(CGPoint(x: 95, y: 50)), CGPoint(x: 95, y: 50),
                 "point between the arc centres stays put")
     }
 
@@ -79,10 +79,10 @@ struct JailMathTests {
     }
 
     static func radiusTests() {
-        // Radius 0 disables corner clamping entirely (the stepper's 0 case).
+        // Radius 0 disables the corner projection entirely.
         let square = CGRect(x: 0, y: 0, width: 100, height: 100)
         let flat = Clamp(rect: square, titleBar: 0, cornerRadius: 0)
-        checkEq(flat.clamped(CGPoint(x: -5, y: -5)), CGPoint(x: 0, y: 0),
+        checkEq(flat.clampedClick(CGPoint(x: -5, y: -5)), CGPoint(x: 0, y: 0),
                 "radius 0 keeps the sharp rect corner")
 
         // A radius beyond half the shorter side caps there: the two arc
@@ -101,7 +101,7 @@ struct JailMathTests {
         // negative.
         let zeroed = Clamp(rect: square, titleBar: 30, cornerRadius: 10)
         checkEq(zeroed.topRadius, 0, "title bar beyond the radius zeroes the top")
-        checkEq(zeroed.clamped(CGPoint(x: -5, y: -5)), CGPoint(x: 0, y: 0),
+        checkEq(zeroed.clampedClick(CGPoint(x: -5, y: -5)), CGPoint(x: 0, y: 0),
                 "zeroed top radius keeps the sharp top corner")
         checkEq(zeroed.clampedClick(CGPoint(x: 200, y: 200)), CGPoint(x: 97, y: 97),
                 "bottom corner still projects with a zeroed top")
@@ -327,6 +327,11 @@ struct JailMathTests {
         // 11 (to 12), so y wins, then the right band.
         checkEq(c.clampedClick(CGPoint(x: 9000, y: -50)), CGPoint(x: 796, y: 12),
                 "a top-right corner click leaves the square along the nearer axis")
+
+        // The band click slop compares shifted points, so jitter inside a
+        // corner square must not move the shifted press.
+        checkEq(c.clampedClick(CGPoint(x: 2, y: 1)), c.clampedClick(CGPoint(x: 1, y: 1)),
+                "jitter inside a corner square keeps the shifted press")
 
         let zeroed = Clamp(rect: frame.insetBy(dx: 1, dy: 1), titleBar: 0, cornerRadius: 0,
                            frame: frame, zones: .none)

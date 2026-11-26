@@ -41,12 +41,12 @@ enum ClampSource { case ax, windowList }
 // run loop. Moving any of them off it would need synchronization here.
 var clampArea: Clamp?
 var clampSource: ClampSource?
-// The game window's corner radius from the window server, measured once per
-// engagement. nil until a read succeeds.
-var measuredCornerRadius: CGFloat?
+// The game window's corner radius from the window server, with the frame it
+// was measured at. nil until a read succeeds.
+var measuredCornerRadius: (frame: CGRect, radius: CGFloat)?
 
 var jailCornerRadius: CGFloat {
-    measuredCornerRadius ?? fallbackCornerRadius(
+    measuredCornerRadius?.radius ?? fallbackCornerRadius(
         macOSMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
 }
 var virtualPos = CGPoint.zero
@@ -207,13 +207,16 @@ func gameWindow(_ app: NSRunningApplication) -> GameWindow {
         // A native title bar always exposes its title text, even an empty one.
         // Apps that draw their own bar hide it. Content frames are no evidence:
         // Chromium shells report a zero frame for their content.
-        guard case .success(let titleText) = axElement(winEl, "AXTitleUIElement")
+        guard case .success(let titleText) = axElement(winEl, kAXTitleUIElementAttribute)
         else { return .unreadable }
         ownTitleBar = titleText == nil
 
-        // Retry transient misses until this engagement has a measurement.
-        if measuredCornerRadius == nil {
-            measuredCornerRadius = windowCornerRadius(pid: app.processIdentifier, frame: rect)
+        // A new frame may be another window of the game, so measure again. A
+        // miss (mid-move, where the two frame reads disagree) keeps the last
+        // radius and retries next refresh.
+        if measuredCornerRadius?.frame != rect,
+           let radius = windowCornerRadius(pid: app.processIdentifier, frame: rect) {
+            measuredCornerRadius = (rect, radius)
         }
     }
 
@@ -250,6 +253,7 @@ func windowCornerRadius(pid: pid_t, frame: CGRect) -> CGFloat? {
         guard let query = queryWindows(mainConnectionID(), [windowID] as CFArray, 0)?.takeRetainedValue(),
               let iterator = copyWindows(query)?.takeRetainedValue(),
               advance(iterator),
+              // a new array on every call despite the Get name, so it is released
               let radii = getCornerRadii(iterator)?.takeRetainedValue() as? [NSNumber] else { return nil }
         return cornerRadius(fromRadii: radii.map { CGFloat($0.doubleValue) })
     }

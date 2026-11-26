@@ -43,6 +43,10 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     // plain assignment is correct only because the accumulated value was
     // consumed into dx/dy above
     pendingWarp = applied
+    // Warp every event: a stray re-association is undetectable, since a cursor
+    // position read still returns what we last wrote, and at a corner both axes
+    // pin, so a change-gated warp would never fire where the cursor leaks.
+    CGWarpMouseCursorPosition(virtualPos)
 
     // A press in a hidden native bar would arm a window drag (and a
     // double-click would run the system action), so it is withheld. To
@@ -51,8 +55,13 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     var kind = type
     if kind == .leftMouseDown { bandPress = nil }
     if kind == .leftMouseDragged, let press = bandPress {
-        if hypot(virtualPos.x - press.point.x, virtualPos.y - press.point.y) > bandClickSlop {
-            bandPress = (press.point, false)
+        // Compared in click coordinates: the stored point is shifted off the
+        // resize zones, so the raw cursor in a corner already sits past the slop.
+        if press.click {
+            let at = area.clampedClick(virtualPos)
+            if hypot(at.x - press.point.x, at.y - press.point.y) > bandClickSlop {
+                bandPress = (press.point, false)
+            }
         }
         event.type = .mouseMoved
         kind = .mouseMoved
@@ -64,13 +73,11 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     let location = kind == .mouseMoved ? virtualPos : area.clampedClick(virtualPos)
     if kind == .leftMouseDown, area.inDragBand(virtualPos) {
         bandPress = (location, true)
-        CGWarpMouseCursorPosition(virtualPos)
         return nil
     }
     if kind == .leftMouseUp, let press = bandPress {
         bandPress = nil
         if press.click { DispatchQueue.main.async { postBandClick(at: press.point) } }
-        CGWarpMouseCursorPosition(virtualPos)
         return nil
     }
     event.location = location
@@ -78,10 +85,6 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     // consumers moving through the clamp.
     event.setDoubleValueField(.mouseEventDeltaX, value: Double(applied.x))
     event.setDoubleValueField(.mouseEventDeltaY, value: Double(applied.y))
-    // Warp every event: a stray re-association is undetectable, since a cursor
-    // position read still returns what we last wrote, and at a corner both axes
-    // pin, so a change-gated warp would never fire where the cursor leaks.
-    CGWarpMouseCursorPosition(virtualPos)
     return Unmanaged.passUnretained(event)
 }
 
