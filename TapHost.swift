@@ -58,8 +58,9 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
         kind = .mouseMoved
     }
 
-    // Presses and drags land off the resize zone. The cursor itself stays at
-    // virtualPos, so mouseMoved keeps the full reach.
+    // Presses and drags land inside the rounded corners and off the resize
+    // zones. The cursor itself stays at virtualPos, so mouseMoved keeps the
+    // full reach.
     let location = kind == .mouseMoved ? virtualPos : area.clampedClick(virtualPos)
     if kind == .leftMouseDown, area.inDragBand(virtualPos) {
         bandPress = (location, true)

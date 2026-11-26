@@ -63,16 +63,18 @@ struct JailMathTests {
         // (200,200) rect-clamps to (100,100); bottom-right arc centre is
         // (90,90), d = 10*sqrt(2), projection lands at 90 + 10/sqrt(2) each
         // axis = 97.07, rounded to nearest.
-        checkEq(c.clamped(CGPoint(x: 200, y: 200)), CGPoint(x: 97, y: 97),
+        checkEq(c.clampedClick(CGPoint(x: 200, y: 200)), CGPoint(x: 97, y: 97),
                 "bottom-right corner projects onto the arc")
-        checkEq(c.clamped(CGPoint(x: -200, y: 200)), CGPoint(x: 3, y: 97),
+        checkEq(c.clampedClick(CGPoint(x: -200, y: 200)), CGPoint(x: 3, y: 97),
                 "bottom-left corner projects onto the arc")
-        checkEq(c.clamped(CGPoint(x: 200, y: -200)), CGPoint(x: 97, y: 3),
+        checkEq(c.clampedClick(CGPoint(x: 200, y: -200)), CGPoint(x: 97, y: 3),
                 "top-right corner projects onto the arc")
-        checkEq(c.clamped(CGPoint(x: -200, y: -200)), CGPoint(x: 3, y: 3),
+        checkEq(c.clampedClick(CGPoint(x: -200, y: -200)), CGPoint(x: 3, y: 3),
                 "top-left corner projects onto the arc")
+        checkEq(c.clamped(CGPoint(x: 200, y: 200)), CGPoint(x: 100, y: 100),
+                "the cursor itself reaches the rect corner for edge panning")
         // Just inside the arc: distance to the centre under the radius.
-        checkEq(c.clamped(CGPoint(x: 93, y: 93)), CGPoint(x: 93, y: 93),
+        checkEq(c.clampedClick(CGPoint(x: 93, y: 93)), CGPoint(x: 93, y: 93),
                 "point inside the arc is unchanged")
     }
 
@@ -101,7 +103,7 @@ struct JailMathTests {
         checkEq(zeroed.topRadius, 0, "title bar beyond the radius zeroes the top")
         checkEq(zeroed.clamped(CGPoint(x: -5, y: -5)), CGPoint(x: 0, y: 0),
                 "zeroed top radius keeps the sharp top corner")
-        checkEq(zeroed.clamped(CGPoint(x: 200, y: 200)), CGPoint(x: 97, y: 97),
+        checkEq(zeroed.clampedClick(CGPoint(x: 200, y: 200)), CGPoint(x: 97, y: 97),
                 "bottom corner still projects with a zeroed top")
     }
 

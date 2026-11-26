@@ -80,12 +80,17 @@ struct Clamp {
         self.bottomRadius = min(cornerRadius, cap)
     }
 
-    // A rect clamp holds the cursor in the frame but not in the window, and the
-    // difference is the four rounded corners: out there a click lands on the app
-    // behind, which drops the game out of focus and releases the jail.
+    // The cursor keeps the full rect, corners included: edge panning toward a
+    // corner needs both edges at once, which an arc holds the cursor off.
     func clamped(_ p: CGPoint) -> CGPoint {
-        let q = CGPoint(x: clamp(p.x, rect.minX, rect.maxX),
-                        y: clamp(p.y, rect.minY, rect.maxY))
+        CGPoint(x: clamp(p.x, rect.minX, rect.maxX),
+                y: clamp(p.y, rect.minY, rect.maxY))
+    }
+
+    // The rect corners lie outside the rounded window, where a click lands on
+    // the app behind, which drops the game out of focus and releases the jail.
+    // Presses project onto the arc instead.
+    func rounded(_ q: CGPoint) -> CGPoint {
         let top = q.y < rect.midY
         let radius = top ? topRadius : bottomRadius
         guard radius > 0 else { return q }
@@ -98,18 +103,16 @@ struct Clamp {
         guard left == (dx < 0), top == (dy < 0) else { return q }
         let d = hypot(dx, dy)
         guard d > radius else { return q }
-        // Whole points, because the delta fields the callback writes are
-        // integers. To nearest rather than inward: inward leaves nearly a point
-        // of step between a position just inside the arc and its projection just
-        // outside, so a hand crossing there twitches.
+        // Whole points, matching the integer positions the tap produces.
         let s = radius / d
         return CGPoint(x: (cx + dx * s).rounded(), y: (cy + dy * s).rounded())
     }
 
-    // Presses leave all four corner squares and edge bands to avoid resizing,
-    // while the cursor itself still reaches the edge for edge panning.
+    // Presses stay inside the rounded corners and leave all four corner squares
+    // and edge bands to avoid resizing, while the cursor itself still reaches
+    // the edge for edge panning.
     func clampedClick(_ p: CGPoint) -> CGPoint {
-        let q = clamped(p)
+        let q = rounded(clamped(p))
         guard zones != .none else { return q }
         var r = q
         let nw = zones.topLeft
@@ -160,7 +163,7 @@ struct Clamp {
 }
 
 // The game's three display modes, which decide what the jail does:
-// - windowed: the clamp follows the rounded corners and excludes the title
+// - windowed: clicks follow the rounded corners, and the clamp excludes the title
 //   bar unless the app draws its own.
 // - borderless: a bare window at the game resolution (League centres it on the
 //   display). No title bar and sharp corners, so the clamp is the plain rect;
