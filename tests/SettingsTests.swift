@@ -72,7 +72,6 @@ struct SettingsTests {
         checkEq(s.targetBundleID, "com.riotgames.LeagueofLegends.GameClient",
                 "default: target bundle id")
         checkEq(s.targetDisplayName, "League of Legends", "default: target name")
-        checkEq(s.cornerRadius, 18.0, "default: corner radius")
         checkEq(s.accelerationOff, true, "default: acceleration off")
         checkEq(s.invertVertical, true, "default: invert vertical")
         checkEq(s.invertHorizontal, true, "default: inverted horizontal")
@@ -148,18 +147,6 @@ struct SettingsTests {
         store.set(6_000, forKey: Settings.Key.pointerSpeedThousandths)
         checkEq(s.pointerSpeedThousandths, 6_000, "pointer: 6x is legal beyond the slider")
 
-        // Corner radius: 0...200, non-finite falls back to the default.
-        store.set(-5.0, forKey: Settings.Key.cornerRadius)
-        checkEq(s.cornerRadius, 0.0, "radius: negative clamps to 0")
-        store.set(500.0, forKey: Settings.Key.cornerRadius)
-        checkEq(s.cornerRadius, 200.0, "radius: 500 clamps to upper bound")
-        store.set(Double.nan, forKey: Settings.Key.cornerRadius)
-        checkEq(s.cornerRadius, 18.0, "radius: NaN falls back to default")
-        store.set(Double.infinity, forKey: Settings.Key.cornerRadius)
-        checkEq(s.cornerRadius, 18.0, "radius: infinity falls back to default")
-        store.set(25, forKey: Settings.Key.cornerRadius)
-        checkEq(s.cornerRadius, 25.0, "radius: plist integer reads as points")
-
         // Wrong-type booleans and strings fall back rather than coerce.
         store.set("yes", forKey: Settings.Key.jailEnabled)
         checkEq(s.jailEnabled, true, "bool: string falls back to default")
@@ -170,12 +157,12 @@ struct SettingsTests {
         // NSNumber bridges booleans to Int (true is 1) and numbers to Bool,
         // so the boolean/number distinction has to be checked explicitly.
         // Keys are chosen so coercion and fallback differ: altTrackpadDetection
-        // defaults false (coercing 1 would read true), cornerRadius defaults
-        // 18 (coercing true would read 1.0).
+        // defaults false (coercing 1 would read true), telemetryLastAttempt
+        // defaults absent (coercing true would read 1.0).
         store.set(1, forKey: Settings.Key.altTrackpadDetection)
         checkEq(s.altTrackpadDetection, false, "bool: stored number falls back")
-        store.set(true, forKey: Settings.Key.cornerRadius)
-        checkEq(s.cornerRadius, 18.0, "double: stored boolean falls back")
+        store.set(true, forKey: Settings.Key.telemetryLastAttempt)
+        checkEq(s.telemetryLastAttempt, nil, "double: stored boolean falls back")
 
         // Telemetry round trips; wrong types read as absent or default.
         s.telemetryEnabled = false
@@ -200,9 +187,6 @@ struct SettingsTests {
         s.linesPerNotch = 0
         checkEq(store.object(forKey: Settings.Key.linesPerNotch) as? Int, 1,
                 "lines: setter clamps into storage")
-        s.cornerRadius = 999
-        checkEq(store.object(forKey: Settings.Key.cornerRadius) as? Double, 200.0,
-                "radius: setter clamps into storage")
         s.mulThousandths = 0
         checkEq(store.object(forKey: Settings.Key.mulThousandths) as? Int, 1,
                 "mul: setter clamps into storage")

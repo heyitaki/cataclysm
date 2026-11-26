@@ -1,7 +1,7 @@
 // Settings: the UserDefaults-backed store behind every panel control.
 // Validation happens on every read, not only in the UI: out-of-bounds
 // numbers are clamped (scroll multiplier 0.001-100 and pointer speed 0.1-10
-// stored as thousandths, lines per notch 1-1000, corner radius 0-200), a
+// stored as thousandths, lines per notch 1-1000), a
 // value of the wrong type or non-finite falls back to its default, and keys
 // this version does not know are left untouched so a downgrade keeps a newer
 // version's settings. Reads never rewrite storage: a stored multiplier
@@ -28,7 +28,6 @@ final class Settings: ObservableObject {
         static let jailEnabled = "jail.enabled"
         static let targetBundleID = "jail.targetBundleID"
         static let targetDisplayName = "jail.targetDisplayName"
-        static let cornerRadius = "jail.cornerRadius"
         static let accelerationOff = "accel.disabled"
         static let pointerSpeedThousandths = "pointer.speedThousandths"
         static let invertVertical = "scroll.invertVertical"
@@ -59,7 +58,7 @@ final class Settings: ObservableObject {
         // the next launch. telemetryEnabled is a preference, so a reset
         // turns the heartbeat back on for a user who had switched it off.
         static let all = [
-            enabled, jailEnabled, targetBundleID, targetDisplayName, cornerRadius,
+            enabled, jailEnabled, targetBundleID, targetDisplayName,
             accelerationOff, pointerSpeedThousandths,
             invertVertical, invertHorizontal, flattenNotches,
             linesPerNotch, mulThousandths, altTrackpadDetection,
@@ -76,8 +75,6 @@ final class Settings: ObservableObject {
     enum Default {
         static let targetBundleID = "com.riotgames.LeagueofLegends.GameClient"
         static let targetDisplayName = "League of Legends"
-        // Measured off the League client window; 0 disables corner clamping.
-        static let cornerRadius = 18.0
         static let linesPerNotch = 1
         static let mulThousandths = 1_000
         static let pointerSpeedThousandths = 1_000
@@ -165,11 +162,6 @@ final class Settings: ObservableObject {
     var targetDisplayName: String {
         get { nonEmptyOptional(Key.targetDisplayName) ?? Default.targetDisplayName }
         set { store(newValue, forKey: Key.targetDisplayName) }
-    }
-
-    var cornerRadius: Double {
-        get { clampedCornerRadius(finiteDoubleOptional(Key.cornerRadius) ?? Default.cornerRadius) }
-        set { store(clampedCornerRadius(newValue), forKey: Key.cornerRadius) }
     }
 
     var accelerationOff: Bool {
@@ -312,10 +304,6 @@ final class Settings: ObservableObject {
             defaults.removeObject(forKey: key)
         }
     }
-}
-
-func clampedCornerRadius(_ raw: Double) -> Double {
-    min(max(raw, 0), 200)
 }
 
 func clampedPointerSpeedThousandths(_ raw: Int) -> Int {

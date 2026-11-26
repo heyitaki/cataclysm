@@ -16,7 +16,6 @@ import UniformTypeIdentifiers
 // Loaded from the settings store during startup step 4, before any tap can
 // read them.
 var gameBundle = Settings.Default.targetBundleID
-var cornerRadius = CGFloat(Settings.Default.cornerRadius)
 var scrollVerticalConfig = ScrollAxisConfig(
     invert: true, flatten: true, linesPerNotch: 1, mulThousandths: 1_000)
 var scrollHorizontalConfig = ScrollAxisConfig(
@@ -266,7 +265,6 @@ final class AppRuntime {
 
     private func applySettings() {
         gameBundle = settings.targetBundleID
-        cornerRadius = CGFloat(settings.cornerRadius)
         jailEnabled = settings.jailEnabled
         applyScrollConfigs()
         rebuildGamePicker()
@@ -808,14 +806,6 @@ final class AppRuntime {
         applyScrollConfigs()
     }
 
-    func setCornerRadius(_ radius: Double) {
-        settings.cornerRadius = radius
-        cornerRadius = CGFloat(settings.cornerRadius)
-        // The clamp rebuilds from the global on the next refresh; force one so
-        // the new arc applies now rather than on the 0.5s tick.
-        if state.featuresRunning { refresh() }
-    }
-
     // MARK: - Hotkey
 
     // Persist first, then register: a chord another app owns still stores and
@@ -1279,7 +1269,7 @@ struct PanelView: View {
 
     // The Advanced page: the knobs a player has no
     // reason to touch. Scroll knobs share the slider's disabled rule; the
-    // hotkey row, corner radius, and the commands stay live because they are
+    // hotkey row and the commands stay live because they are
     // preference writes, not tap-dependent.
     private var advancedPage: some View {
         Group {
@@ -1307,10 +1297,6 @@ struct PanelView: View {
                        value: settings.linesPerNotch, range: 1...1000,
                        set: { AppRuntime.shared.setLinesPerNotch($0) })
                 .disabled(!state.trusted || scrollFailed || !settings.enabled)
-            stepperRow("Corner radius",
-                       value: Int(settings.cornerRadius), range: 0...200,
-                       set: { AppRuntime.shared.setCornerRadius(Double($0)) })
-                .help("Radius of the jail's rounded corners in windowed mode; 0 disables corner clamping")
             menuDivider
             MenuRow(title: "Reset to defaults") {
                 AppRuntime.shared.resetToDefaults()

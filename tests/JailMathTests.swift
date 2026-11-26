@@ -36,6 +36,7 @@ struct JailMathTests {
         fallbackWindowTests()
         resizeZoneTests()
         clickShiftTests()
+        cornerRadiusTests()
         print("\(passed) passed, \(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }
@@ -147,6 +148,20 @@ struct JailMathTests {
         checkEq(mode(standard: true, closeButton: true, fullScreen: true), .fullscreen,
                 "AX fullscreen flag outranks chrome")
         checkEq(mode(fullScreen: true), .fullscreen, "AX fullscreen flag alone is fullscreen")
+    }
+
+    // The jail's arc comes from the window server's corner radii. Before
+    // macOS 26 every standard window used one radius, and a newer release
+    // without the call falls back to a value that covers its larger corners.
+    static func cornerRadiusTests() {
+        checkEq(cornerRadius(fromRadii: [12, 12, 12, 12]), 12, "uniform radii read as is")
+        checkEq(cornerRadius(fromRadii: [10, 12, 10, 16]), 16,
+                "the largest corner wins, so no corner lets a click through")
+        checkEq(cornerRadius(fromRadii: [0, 0, 0, 0]), 0, "square corners stay square")
+        checkEq(cornerRadius(fromRadii: []), nil, "no radii is no measurement")
+        checkEq(fallbackCornerRadius(macOSMajor: 13), 10, "macOS 13 windows round at 10")
+        checkEq(fallbackCornerRadius(macOSMajor: 15), 10, "macOS 15 windows round at 10")
+        checkEq(fallbackCornerRadius(macOSMajor: 26), 18, "macOS 26 without a measurement uses 18")
     }
 
     static func jailClampTests() {

@@ -5,6 +5,21 @@
 
 import Cocoa
 
+// Private SkyLight calls for a window's real corner radii (what JankyBorders
+// uses). Resolved at runtime: before macOS 26 they do not exist, and a later
+// release may drop them, so a missing symbol means the fallback radius.
+private let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+private let slsMainConnectionID = skyLight.flatMap { dlsym($0, "SLSMainConnectionID") }
+    .map { unsafeBitCast($0, to: (@convention(c) () -> Int32).self) }
+private let slsWindowQueryWindows = skyLight.flatMap { dlsym($0, "SLSWindowQueryWindows") }
+    .map { unsafeBitCast($0, to: (@convention(c) (Int32, CFArray, UInt32) -> Unmanaged<CFTypeRef>?).self) }
+private let slsWindowQueryResultCopyWindows = skyLight.flatMap { dlsym($0, "SLSWindowQueryResultCopyWindows") }
+    .map { unsafeBitCast($0, to: (@convention(c) (CFTypeRef) -> Unmanaged<CFTypeRef>?).self) }
+private let slsWindowIteratorAdvance = skyLight.flatMap { dlsym($0, "SLSWindowIteratorAdvance") }
+    .map { unsafeBitCast($0, to: (@convention(c) (CFTypeRef) -> Bool).self) }
+private let slsWindowIteratorGetCornerRadii = skyLight.flatMap { dlsym($0, "SLSWindowIteratorGetCornerRadii") }
+    .map { unsafeBitCast($0, to: (@convention(c) (CFTypeRef) -> Unmanaged<CFArray>?).self) }
+
 // AX calls run on the thread that services the tap, and one refresh makes
 // several. Unbounded calls into a stalled game would freeze the cursor via
 // tap timeout.
@@ -26,6 +41,14 @@ enum ClampSource { case ax, windowList }
 // run loop. Moving any of them off it would need synchronization here.
 var clampArea: Clamp?
 var clampSource: ClampSource?
+// The game window's corner radius from the window server, measured once per
+// engagement. nil until a read succeeds.
+var measuredCornerRadius: CGFloat?
+
+var jailCornerRadius: CGFloat {
+    measuredCornerRadius ?? fallbackCornerRadius(
+        macOSMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+}
 var virtualPos = CGPoint.zero
 var engaged = false
 // A left press withheld in the drag band: where it landed, and whether it
@@ -187,6 +210,11 @@ func gameWindow(_ app: NSRunningApplication) -> GameWindow {
         guard case .success(let titleText) = axElement(winEl, "AXTitleUIElement")
         else { return .unreadable }
         ownTitleBar = titleText == nil
+
+        // Retry transient misses until this engagement has a measurement.
+        if measuredCornerRadius == nil {
+            measuredCornerRadius = windowCornerRadius(pid: app.processIdentifier, frame: rect)
+        }
     }
 
     // Only the title-bar measurement needs the button's rect, so it is read
@@ -197,9 +225,35 @@ func gameWindow(_ app: NSRunningApplication) -> GameWindow {
         buttonRect = measured
     }
     guard let clamp = jailClamp(mode: mode, frame: rect, closeButton: buttonRect,
-                                cornerRadius: cornerRadius, zones: zones,
+                                cornerRadius: jailCornerRadius, zones: zones,
                                 ownTitleBar: ownTitleBar) else { return .unreadable }
     return .clamp(clamp)
+}
+
+// The window list gives the window id for the AX frame (both are top-left
+// global points). nil when the symbols are missing or the window is not
+// listed yet, so the caller retries on the next refresh.
+func windowCornerRadius(pid: pid_t, frame: CGRect) -> CGFloat? {
+    guard let mainConnectionID = slsMainConnectionID,
+          let queryWindows = slsWindowQueryWindows,
+          let copyWindows = slsWindowQueryResultCopyWindows,
+          let advance = slsWindowIteratorAdvance,
+          let getCornerRadii = slsWindowIteratorGetCornerRadii,
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                   kCGNullWindowID) as? [[String: Any]] else { return nil }
+    for info in windows {
+        guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t,
+              ownerPID == pid,
+              let bounds = info[kCGWindowBounds as String] as? [String: Any],
+              CGRect(dictionaryRepresentation: bounds as CFDictionary) == frame,
+              let windowID = info[kCGWindowNumber as String] as? NSNumber else { continue }
+        guard let query = queryWindows(mainConnectionID(), [windowID] as CFArray, 0)?.takeRetainedValue(),
+              let iterator = copyWindows(query)?.takeRetainedValue(),
+              advance(iterator),
+              let radii = getCornerRadii(iterator)?.takeRetainedValue() as? [NSNumber] else { return nil }
+        return cornerRadius(fromRadii: radii.map { CGFloat($0.doubleValue) })
+    }
+    return nil
 }
 
 // The window server's answer for the game's window, used while AX has not
@@ -256,6 +310,7 @@ func setEngaged(_ on: Bool) {
 func releaseJail() {
     clampArea = nil
     clampSource = nil
+    measuredCornerRadius = nil
     engageDeferred = false
     setEngaged(false)
 }
@@ -287,7 +342,7 @@ func refresh(leftReleased: Bool = false) {
             return releaseJail()
         case .window(let mode, let frame):
             clampArea = jailClamp(mode: mode, frame: frame, closeButton: nil,
-                                  cornerRadius: cornerRadius, zones: targetResizeZones)
+                                  cornerRadius: jailCornerRadius, zones: targetResizeZones)
             if clampArea != nil { clampSource = .windowList }
         case .none:
             break

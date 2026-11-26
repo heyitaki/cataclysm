@@ -15,6 +15,17 @@ func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
     return min(max(v, lo), hi)
 }
 
+// The largest corner keeps the clamp inside every rounded edge.
+func cornerRadius(fromRadii radii: [CGFloat]) -> CGFloat? {
+    radii.max()
+}
+
+// Before macOS 26 every standard window rounded at 10. Without a
+// measurement on 26 and later, 18 covers the common window radii.
+func fallbackCornerRadius(macOSMajor: Int) -> CGFloat {
+    macOSMajor < 26 ? 10 : 18
+}
+
 // Resize hit zones are measured from the full window frame, not the cursor clamp.
 struct ResizeZones: Equatable {
     let border: CGFloat
