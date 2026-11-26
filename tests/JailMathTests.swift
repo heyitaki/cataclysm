@@ -207,6 +207,15 @@ struct JailMathTests {
                             titleBar: 0, cornerRadius: 10)
         check(shouldDefer(deferred: false, held: true, at: CGPoint(x: 98, y: 98), in: rounded),
               "a held press in the corner gap defers")
+        // A hidden native bar sits inside the clamp but drags the window all
+        // the same, so the activating press defers like a real title bar.
+        let frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let ownBar = Clamp(rect: frame.insetBy(dx: 1, dy: 1), titleBar: 0, cornerRadius: 0,
+                           frame: frame, dragBand: 28)
+        check(shouldDefer(deferred: false, held: true, at: CGPoint(x: 100, y: 10), in: ownBar),
+              "a held press in a hidden bar defers")
+        check(!shouldDefer(deferred: false, held: true, at: CGPoint(x: 100, y: 100), in: ownBar),
+              "a held press below a hidden bar engages")
     }
 
     // The window-server fallback (fallbackWindow): the jail's measurement

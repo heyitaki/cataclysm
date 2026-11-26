@@ -248,7 +248,9 @@ func jailClamp(mode: WindowMode, frame: CGRect, closeButton: CGRect?,
 // clamp.
 func shouldDeferEngage(deferred: Bool, leftButtonHeld: Bool, cursor: CGPoint,
                        area: Clamp) -> Bool {
-    leftButtonHeld && (deferred || area.clamped(cursor) != cursor)
+    // A hidden native bar is inside the clamp but drags all the same, so the
+    // window can be moved on activation and the jail engages where it lands.
+    leftButtonHeld && (deferred || area.clamped(cursor) != cursor || area.inDragBand(cursor))
 }
 
 // A native title bar must be excluded from the clamp or click-flicks drag the
