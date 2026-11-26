@@ -15,18 +15,56 @@ func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
     return min(max(v, lo), hi)
 }
 
+// Resize hit zones are measured from the full window frame, not the cursor clamp.
+struct ResizeZones: Equatable {
+    let border: CGFloat
+    let topLeft: CGFloat
+    let topRight: CGFloat
+    let bottomLeft: CGFloat
+    let bottomRight: CGFloat
+
+    static let none = ResizeZones(border: 0, topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0)
+}
+
+// AppKit's resize-zone settings (AppleEdgeResize* defaults) resolved against
+// its built-ins: border 3, corner 12, SE 15. NW, NE and SW inherit the shared
+// corner, as do negative corner overrides. Square zones conservatively cover
+// rounded resize corners.
+func resizeZones(border: Double?, corner: Double?, cornerNW: Double?,
+                 cornerNE: Double?, cornerSW: Double?, cornerSE: Double?) -> ResizeZones {
+    let b = border ?? 3
+    let c = corner ?? 12
+    let resolvedCorner = c < 0 ? 12 : c
+    let nw = cornerNW ?? -1
+    let ne = cornerNE ?? -1
+    let sw = cornerSW ?? -1
+    let se = cornerSE ?? 15
+    return ResizeZones(border: CGFloat(b < 0 ? 3 : b),
+                       topLeft: CGFloat(nw < 0 ? resolvedCorner : nw),
+                       topRight: CGFloat(ne < 0 ? resolvedCorner : ne),
+                       bottomLeft: CGFloat(sw < 0 ? resolvedCorner : sw),
+                       bottomRight: CGFloat(se < 0 ? resolvedCorner : se))
+}
+
 // Built once per frame refresh, so a radius can never describe a rect that has
 // moved on. The top arc is shrunk by the title bar the rect already excludes: a
 // circle that much smaller is internally tangent to the real one, so it can only
 // hold the cursor further inside the window.
 struct Clamp {
     let rect: CGRect
+    let frame: CGRect
+    let zones: ResizeZones
+    let dragBand: CGFloat
     let topRadius: CGFloat
     let bottomRadius: CGFloat
-    init(rect: CGRect, titleBar: CGFloat, cornerRadius: CGFloat) {
+    init(rect: CGRect, titleBar: CGFloat, cornerRadius: CGFloat,
+         frame: CGRect = .zero, zones: ResizeZones = .none, dragBand: CGFloat = 0) {
         // half the shorter side is the largest radius the two arc centres fit in
         let cap = min(rect.width, rect.height) / 2
         self.rect = rect
+        self.frame = frame
+        self.zones = zones
+        self.dragBand = dragBand
         self.topRadius = min(max(0, cornerRadius - titleBar), cap)
         self.bottomRadius = min(cornerRadius, cap)
     }
@@ -56,11 +94,63 @@ struct Clamp {
         let s = radius / d
         return CGPoint(x: (cx + dx * s).rounded(), y: (cy + dy * s).rounded())
     }
+
+    // Presses leave all four corner squares and edge bands to avoid resizing,
+    // while the cursor itself still reaches the edge for edge panning.
+    func clampedClick(_ p: CGPoint) -> CGPoint {
+        let q = clamped(p)
+        guard zones != .none else { return q }
+        var r = q
+        let nw = zones.topLeft
+        if nw > 0, r.x < frame.minX + nw, r.y < frame.minY + nw {
+            let x = frame.minX + nw
+            let y = frame.minY + nw
+            if x - r.x <= y - r.y { r.x = x } else { r.y = y }
+        }
+        let ne = zones.topRight
+        if ne > 0, r.x >= frame.maxX - ne, r.y < frame.minY + ne {
+            let x = frame.maxX - ne - 1
+            let y = frame.minY + ne
+            if r.x - x <= y - r.y { r.x = x } else { r.y = y }
+        }
+        let sw = zones.bottomLeft
+        if sw > 0, r.x < frame.minX + sw, r.y >= frame.maxY - sw {
+            let x = frame.minX + sw
+            let y = frame.maxY - sw - 1
+            if x - r.x <= r.y - y { r.x = x } else { r.y = y }
+        }
+        let se = zones.bottomRight
+        if se > 0, r.x >= frame.maxX - se, r.y >= frame.maxY - se {
+            let x = frame.maxX - se - 1
+            let y = frame.maxY - se - 1
+            if r.x - x <= r.y - y { r.x = x } else { r.y = y }
+        }
+
+        // Edge bands must not hide a corner exit beyond a small window's clamp.
+        guard r.x >= rect.minX, r.x <= rect.maxX,
+              r.y >= rect.minY, r.y <= rect.maxY else { return q }
+        let b = zones.border
+        if b > 0 {
+            r.x = max(r.x, frame.minX + b)
+            r.x = min(r.x, frame.maxX - b - 1)
+            r.y = max(r.y, frame.minY + b)
+            r.y = min(r.y, frame.maxY - b - 1)
+        }
+
+        // A small window may have no safe exit, so keep the cursor-clamped point.
+        guard r.x >= rect.minX, r.x <= rect.maxX,
+              r.y >= rect.minY, r.y <= rect.maxY else { return q }
+        return r
+    }
+
+    func inDragBand(_ p: CGPoint) -> Bool {
+        dragBand > 0 && p.y < frame.minY + dragBand
+    }
 }
 
 // The game's three display modes, which decide what the jail does:
-// - windowed: macOS draws the chrome, so the clamp excludes the title bar and
-//   follows the rounded corners.
+// - windowed: the clamp follows the rounded corners and excludes the title
+//   bar unless the app draws its own.
 // - borderless: a bare window at the game resolution (League centres it on the
 //   display). No title bar and sharp corners, so the clamp is the plain rect;
 //   a radius here would wall the cursor off the minimap corner.
@@ -123,21 +213,27 @@ func windowMode(standardWindow: Bool, hasCloseButton: Bool, fullScreen: Bool) ->
 let inset: CGFloat = 1
 
 // The clamp for a measured windowed or borderless frame (fullscreen never
-// reaches here). Windowed carves out the title bar and rounds the corners;
-// borderless has neither. nil once the inset leaves nothing: insetBy returns
+// reaches here). Windowed carves out any native title bar and rounds the corners.
+// Borderless has neither. nil once the inset leaves nothing: insetBy returns
 // CGRect.null when a side is too thin, and null's infinite origin turns
 // virtualPos into NaN permanently (NaN never compares equal, so every later
 // re-clamp warps again).
 func jailClamp(mode: WindowMode, frame: CGRect, closeButton: CGRect?,
-               cornerRadius: CGFloat) -> Clamp? {
+               cornerRadius: CGFloat, zones: ResizeZones = .none,
+               ownTitleBar: Bool = false) -> Clamp? {
     let windowed = mode == .windowed
-    let titleBar = windowed ? inferredTitleBarHeight(closeButton: closeButton, frame: frame) : 0
+    let titleBar = windowed && !ownTitleBar
+        ? inferredTitleBarHeight(closeButton: closeButton, frame: frame) : 0
+    let dragBand = windowed && ownTitleBar
+        ? inferredTitleBarHeight(closeButton: closeButton, frame: frame) : 0
     var rect = frame
     rect.origin.y += titleBar
     rect.size.height -= titleBar
     let inner = rect.insetBy(dx: inset, dy: inset)
     guard !inner.isEmpty else { return nil }
-    return Clamp(rect: inner, titleBar: titleBar, cornerRadius: windowed ? cornerRadius : 0)
+    return Clamp(rect: inner, titleBar: titleBar, cornerRadius: windowed ? cornerRadius : 0,
+                 frame: windowed ? frame : .zero, zones: windowed ? zones : .none,
+                 dragBand: dragBand)
 }
 
 // A press on the title bar (or a resize edge) of an unfocused game window
@@ -155,9 +251,9 @@ func shouldDeferEngage(deferred: Bool, leftButtonHeld: Bool, cursor: CGPoint,
     leftButtonHeld && (deferred || area.clamped(cursor) != cursor)
 }
 
-// The title bar must be excluded from the clamp or click-flicks drag the
+// A native title bar must be excluded from the clamp or click-flicks drag the
 // window and ratchet the cursor out the top. Preferred measurement is the
-// close button, which sits vertically centered in the title bar; no close
+// close button, which sits vertically centered in the title bar. No close
 // button (nil) means hidden controls, where the ratio table takes over.
 // jailClamp measures windowed mode only: borderless has no bar to find, and
 // its game-size frame can land in the ratio band by accident.

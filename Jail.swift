@@ -28,6 +28,13 @@ var clampArea: Clamp?
 var clampSource: ClampSource?
 var virtualPos = CGPoint.zero
 var engaged = false
+// A left press withheld in the drag band: where it landed, and whether it
+// is still a click (it has not moved past the slop).
+var bandPress: (point: CGPoint, click: Bool)?
+
+// The game's resize zones, read once per engagement rather than every tick.
+var targetResizeZones = ResizeZones.none
+
 // Engage and release transitions publish to the panel state so the menu bar
 // icon can show the lock.
 var onEngagedChange: ((Bool) -> Void)?
@@ -57,6 +64,16 @@ func axRead(_ el: AXUIElement, _ attribute: String) -> AXRead<CFTypeRef> {
     var ref: CFTypeRef?
     switch AXUIElementCopyAttributeValue(el, attribute as CFString, &ref) {
     case .success: return .success(ref)
+    case .noValue, .attributeUnsupported, .notImplemented: return .success(nil)
+    default: return .failure(AXFailure())
+    }
+}
+
+// AppKit exposes a writable size only for resizable windows.
+func axSettable(_ el: AXUIElement, _ attribute: String) -> AXRead<Bool> {
+    var settable: DarwinBoolean = false
+    switch AXUIElementIsAttributeSettable(el, attribute as CFString, &settable) {
+    case .success: return .success(settable.boolValue)
     case .noValue, .attributeUnsupported, .notImplemented: return .success(nil)
     default: return .failure(AXFailure())
     }
@@ -100,11 +117,29 @@ func axRect(_ el: AXUIElement) -> AXRead<CGRect> {
     }
 }
 
+// An app-domain read falls back to the global domain, the same lookup AppKit
+// does for the game. The game reads these once at launch, so a change only
+// matches after the game restarts.
+func appResizeZones(_ bundle: String) -> ResizeZones {
+    CFPreferencesAppSynchronize(bundle as CFString)
+    func number(_ key: String) -> Double? {
+        guard let n = CFPreferencesCopyAppValue(key as CFString, bundle as CFString) as? NSNumber,
+              CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+    return resizeZones(border: number("AppleEdgeResizeBorderSize"),
+                       corner: number("AppleEdgeResizeCornerSize"),
+                       cornerNW: number("AppleEdgeResizeCornerSizeNW"),
+                       cornerNE: number("AppleEdgeResizeCornerSizeNE"),
+                       cornerSW: number("AppleEdgeResizeCornerSizeSW"),
+                       cornerSE: number("AppleEdgeResizeCornerSizeSE"))
+}
+
 // One AX measurement of the game window. unreadable keeps the last AX rect,
 // or tries the window server if AX has never measured this engagement.
-// fullscreen asks for release.
+// absent and fullscreen ask for release.
 enum GameWindow {
-    case unreadable, fullscreen, clamp(Clamp)
+    case absent, clamp(Clamp), fullscreen, unreadable
 }
 
 func gameWindow(_ app: NSRunningApplication) -> GameWindow {
@@ -112,9 +147,18 @@ func gameWindow(_ app: NSRunningApplication) -> GameWindow {
     let ax = AXUIElementCreateApplication(app.processIdentifier)
     // Only a window that is missing (not one that timed out) falls back to
     // the main window: a stalled read says nothing about which is focused.
-    guard case .success(let focusedEl) = axElement(ax, kAXFocusedWindowAttribute),
-          let winEl = focusedEl ?? (try? axElement(ax, kAXMainWindowAttribute).get()),
-          case .success(let rect?) = axRect(winEl) else { return .unreadable }
+    guard case .success(var window) = axElement(ax, kAXFocusedWindowAttribute)
+    else { return .unreadable }
+    if window == nil {
+        guard case .success(let mainEl) = axElement(ax, kAXMainWindowAttribute)
+        else { return .unreadable }
+        window = mainEl
+    }
+    guard let winEl = window else { return .absent }
+    guard case .success(let minimized) = axBool(winEl, kAXMinimizedAttribute)
+    else { return .unreadable }
+    if minimized == true { return .absent }
+    guard case .success(let rect?) = axRect(winEl) else { return .unreadable }
     // A chrome or fullscreen read that failed must not pass as absent: absent
     // chrome drops the title-bar exclusion, and an absent flag engages over
     // native fullscreen. A window without the attribute (or answering it with
@@ -128,6 +172,23 @@ func gameWindow(_ app: NSRunningApplication) -> GameWindow {
                           hasCloseButton: closeButton != nil,
                           fullScreen: fullScreen ?? false)
     if mode == .fullscreen { return .fullscreen }
+
+    // Fixed-size windows have no resize hit zones, even when they have chrome.
+    var zones = ResizeZones.none
+    var ownTitleBar = false
+    if mode == .windowed {
+        guard case .success(let resizable) = axSettable(winEl, kAXSizeAttribute)
+        else { return .unreadable }
+        if resizable == true { zones = targetResizeZones }
+
+        // A native title bar always exposes its title text, even an empty one.
+        // Apps that draw their own bar hide it. Content frames are no evidence:
+        // Chromium shells report a zero frame for their content.
+        guard case .success(let titleText) = axElement(winEl, "AXTitleUIElement")
+        else { return .unreadable }
+        ownTitleBar = titleText == nil
+    }
+
     // Only the title-bar measurement needs the button's rect, so it is read
     // after the fullscreen decision.
     var buttonRect: CGRect?
@@ -136,7 +197,8 @@ func gameWindow(_ app: NSRunningApplication) -> GameWindow {
         buttonRect = measured
     }
     guard let clamp = jailClamp(mode: mode, frame: rect, closeButton: buttonRect,
-                                cornerRadius: cornerRadius) else { return .unreadable }
+                                cornerRadius: cornerRadius, zones: zones,
+                                ownTitleBar: ownTitleBar) else { return .unreadable }
     return .clamp(clamp)
 }
 
@@ -183,6 +245,7 @@ func setEngaged(_ on: Bool) {
         pendingWarp = CGPoint(x: target.x - loc.x, y: target.y - loc.y)
         CGWarpMouseCursorPosition(virtualPos)
     } else {
+        bandPress = nil
         pendingWarp = .zero
         CGAssociateMouseAndMouseCursorPosition(1)
     }
@@ -206,7 +269,9 @@ func refresh(leftReleased: Bool = false) {
     // failed despite trust) that would freeze the cursor outright.
     guard jailEnabled, tap != nil,
           let front = NSWorkspace.shared.frontmostApplication,
-          front.bundleIdentifier == gameBundle else { return releaseJail() }
+          let bundle = front.bundleIdentifier,
+          bundle == gameBundle else { return releaseJail() }
+    if !engaged { targetResizeZones = appResizeZones(bundle) }
     switch gameWindow(front) {
     case .clamp(let c):
         clampArea = c
@@ -222,12 +287,12 @@ func refresh(leftReleased: Bool = false) {
             return releaseJail()
         case .window(let mode, let frame):
             clampArea = jailClamp(mode: mode, frame: frame, closeButton: nil,
-                                  cornerRadius: cornerRadius)
+                                  cornerRadius: cornerRadius, zones: targetResizeZones)
             if clampArea != nil { clampSource = .windowList }
         case .none:
             break
         }
-    case .fullscreen:
+    case .absent, .fullscreen:
         return releaseJail()
     }
     guard let area = clampArea else { return }

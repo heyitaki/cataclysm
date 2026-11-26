@@ -35,6 +35,8 @@ struct JailMathTests {
         jailClampTests()
         shouldDeferEngageTests()
         fallbackWindowTests()
+        resizeZoneTests()
+        clickShiftTests()
         print("\(passed) passed, \(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }
@@ -259,5 +261,140 @@ struct JailMathTests {
         checkEq(fallbackWindow(entries: [entry(0, 0, 2560, 1400)], displays: displays),
                 .window(mode: .windowed, frame: CGRect(x: 0, y: 0, width: 2560, height: 1400)),
                 "a window one side short of the display is still a window")
+    }
+
+    // The AppKit resize-zone settings resolve against the built-in values
+    // (border 3, corner 12, SE 15, SW/NW/NE inheriting the corner size).
+    static func resizeZoneTests() {
+        func z(_ border: Double?, _ corner: Double?, nw: Double? = nil, ne: Double? = nil,
+               sw: Double? = nil, se: Double? = nil) -> ResizeZones {
+            resizeZones(border: border, corner: corner, cornerNW: nw, cornerNE: ne,
+                        cornerSW: sw, cornerSE: se)
+        }
+        checkEq(z(nil, nil),
+                ResizeZones(border: 3, topLeft: 12, topRight: 12, bottomLeft: 12, bottomRight: 15),
+                "unset keys use the built-ins")
+        checkEq(z(0, 0, se: 0), ResizeZones.none, "zeroed keys leave no zones")
+        checkEq(z(nil, 20),
+                ResizeZones(border: 3, topLeft: 20, topRight: 20, bottomLeft: 20, bottomRight: 15),
+                "NW, NE and SW inherit the corner size, SE keeps its own built-in")
+        checkEq(z(nil, nil, nw: 5, ne: 6, sw: 8, se: -1),
+                ResizeZones(border: 3, topLeft: 5, topRight: 6, bottomLeft: 8, bottomRight: 12),
+                "explicit corners win and a negative SE inherits the corner size")
+        checkEq(z(-5, -1),
+                ResizeZones(border: 3, topLeft: 12, topRight: 12, bottomLeft: 12, bottomRight: 15),
+                "a negative border or corner falls back to the built-in")
+        checkEq(ResizeZones.none,
+                ResizeZones(border: 0, topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0),
+                "none is all zero")
+    }
+
+    // A window whose content element spans the whole frame draws its own top
+    // bar under the traffic lights (Battle.net, Chrome), so there is no title
+    // bar to exclude.
+    // Clicks move just past AppKit's resize hit map (measured on macOS 26.3,
+    // window coordinates with y up): side bands x < border and x >= width -
+    // border, bottom band y <= border, corner squares x < s (or >= width - s)
+    // with y <= s. In the jail's y-down global coordinates the last row
+    // inside a bottom zone of size n is maxY - n, so the exit is maxY - n - 1.
+    static func clickShiftTests() {
+        let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let zones = resizeZones(border: nil, corner: nil, cornerNW: nil, cornerNE: nil,
+                                cornerSW: nil, cornerSE: nil)
+        let c = Clamp(rect: frame.insetBy(dx: 1, dy: 1), titleBar: 0, cornerRadius: 0,
+                      frame: frame, zones: zones)
+        checkEq(c.clamped(CGPoint(x: 400, y: 9000)), CGPoint(x: 400, y: 599),
+                "the cursor still reaches the bottom edge")
+        checkEq(c.clampedClick(CGPoint(x: 400, y: 300)), CGPoint(x: 400, y: 300),
+                "a click away from the edges is untouched")
+        checkEq(c.clampedClick(CGPoint(x: 400, y: 9000)), CGPoint(x: 400, y: 596),
+                "a bottom-edge click lands above the 4 row bottom band")
+        checkEq(c.clampedClick(CGPoint(x: -50, y: 300)), CGPoint(x: 3, y: 300),
+                "a left-edge click lands right of the 3 point band")
+        checkEq(c.clampedClick(CGPoint(x: 9000, y: 300)), CGPoint(x: 796, y: 300),
+                "a right-edge click lands left of the 3 point band")
+        checkEq(c.clampedClick(CGPoint(x: 12, y: 596)), CGPoint(x: 12, y: 596),
+                "a point just outside the bottom-left square and the bottom band is untouched")
+        // Bottom-left square is 12 wide: from (1, 599) leaving along x costs
+        // 11, along y (to 587) costs 12, so x wins, then the bottom band.
+        checkEq(c.clampedClick(CGPoint(x: -50, y: 9000)), CGPoint(x: 12, y: 596),
+                "a bottom-left corner click leaves the square along the nearer axis")
+        // Near the square's top: leaving along y is cheaper.
+        checkEq(c.clampedClick(CGPoint(x: 5, y: 589)), CGPoint(x: 5, y: 587),
+                "a click high in the bottom-left square leaves upward")
+        // Bottom-right square is 15: from (799, 599) both exits cost 15; a tie
+        // goes to x, then the bottom band.
+        checkEq(c.clampedClick(CGPoint(x: 9000, y: 9000)), CGPoint(x: 784, y: 596),
+                "a bottom-right corner click leaves the square, a tie moving along x")
+        // Top band and top squares, reachable when nothing excludes a title
+        // bar: rows y < minY + n are inside, so the exit is minY + n.
+        checkEq(c.clampedClick(CGPoint(x: 400, y: -50)), CGPoint(x: 400, y: 3),
+                "a top-edge click lands below the 3 row top band")
+        // Top-left square is 12: from (1, 1) both exits cost 11, a tie moves
+        // along x, then the top band.
+        checkEq(c.clampedClick(CGPoint(x: -50, y: -50)), CGPoint(x: 12, y: 3),
+                "a top-left corner click leaves the square")
+        // Top-right square is 12: from (799, 1) x costs 12 (to 787), y costs
+        // 11 (to 12), so y wins, then the right band.
+        checkEq(c.clampedClick(CGPoint(x: 9000, y: -50)), CGPoint(x: 796, y: 12),
+                "a top-right corner click leaves the square along the nearer axis")
+
+        let zeroed = Clamp(rect: frame.insetBy(dx: 1, dy: 1), titleBar: 0, cornerRadius: 0,
+                           frame: frame, zones: .none)
+        for p in [CGPoint(x: -50, y: 9000), CGPoint(x: 9000, y: 300), CGPoint(x: 400, y: 9000)] {
+            checkEq(zeroed.clampedClick(p), zeroed.clamped(p), "no zones: clicks reach the edge at \(p)")
+        }
+        let plain = Clamp(rect: frame, titleBar: 0, cornerRadius: 0)
+        checkEq(plain.clampedClick(CGPoint(x: 9000, y: 9000)), CGPoint(x: 800, y: 600),
+                "a clamp built without zones never shifts clicks")
+        // A window too small for the shift keeps the cursor-clamped point.
+        let tinyFrame = CGRect(x: 0, y: 0, width: 10, height: 10)
+        let tiny = Clamp(rect: tinyFrame.insetBy(dx: 1, dy: 1), titleBar: 0, cornerRadius: 0,
+                         frame: tinyFrame, zones: zones)
+        let tp = CGPoint(x: 9000, y: 9000)
+        checkEq(tiny.clampedClick(tp), tiny.clamped(tp), "a shift that leaves the clamp is dropped")
+
+        // jailClamp passes zones through only in windowed mode.
+        let gameFrame = CGRect(x: 640, y: 360, width: 1920, height: 1080)
+        let bottomMid = CGPoint(x: 1600, y: 9000)
+        let bare = jailClamp(mode: .borderless, frame: gameFrame, closeButton: nil,
+                             cornerRadius: 18, zones: zones)
+        checkEq(bare?.clampedClick(bottomMid), bare?.clamped(bottomMid),
+                "borderless ignores resize zones")
+        let chrome = jailClamp(mode: .windowed, frame: gameFrame,
+                               closeButton: CGRect(x: 648, y: 366, width: 12, height: 12),
+                               cornerRadius: 18, zones: zones)
+        checkEq(chrome?.clampedClick(bottomMid), CGPoint(x: 1600, y: 1440 - 4),
+                "windowed shifts bottom clicks off the band")
+        let topMid = CGPoint(x: 1600, y: -50)
+        checkEq(chrome?.clampedClick(topMid), chrome?.clamped(topMid),
+                "below a title bar the top zones never trigger")
+        // A window drawing its own top bar: no title bar comes off, the top
+        // corners keep the full radius, and top clicks leave the top band.
+        let own = jailClamp(mode: .windowed, frame: gameFrame,
+                            closeButton: CGRect(x: 648, y: 366, width: 12, height: 12),
+                            cornerRadius: 18, zones: zones, ownTitleBar: true)
+        checkEq(own?.rect, CGRect(x: 641, y: 361, width: 1918, height: 1078),
+                "an own title bar keeps the whole frame less the inset")
+        checkEq(own?.topRadius, 18, "an own title bar keeps the top radius")
+        checkEq(own?.clampedClick(topMid), CGPoint(x: 1600, y: 363),
+                "an own title bar shifts top clicks off the band")
+        // The hidden native bar still drags and double-click minimizes, over
+        // the strip the close button measures (24 points here).
+        check(own?.inDragBand(CGPoint(x: 1600, y: 361)) == true,
+              "the top row of an own title bar is in the drag band")
+        check(own?.inDragBand(CGPoint(x: 1600, y: 383)) == true,
+              "the last row of the measured bar is in the drag band")
+        check(own?.inDragBand(CGPoint(x: 1600, y: 384)) == false,
+              "below the measured bar is content")
+        check(chrome?.inDragBand(chrome!.clamped(topMid)) == false,
+              "a real title bar is excluded, so no drag band remains")
+        check(bare?.inDragBand(bare!.clamped(topMid)) == false,
+              "borderless has no drag band")
+        let fixed = jailClamp(mode: .windowed, frame: gameFrame,
+                              closeButton: CGRect(x: 648, y: 366, width: 12, height: 12),
+                              cornerRadius: 18, zones: .none)
+        checkEq(fixed?.clampedClick(bottomMid), fixed?.clamped(bottomMid),
+                "a non-resizable windowed game gets no shift")
     }
 }

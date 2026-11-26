@@ -30,7 +30,9 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     if type == .leftMouseUp, engageDeferred {
         DispatchQueue.main.async { refresh(leftReleased: true) }
     }
-    guard engaged, let area = clampArea else { return Unmanaged.passUnretained(event) }
+    guard engaged, let area = clampArea,
+          event.getIntegerValueField(.eventSourceUserData) != bandClickTag
+    else { return Unmanaged.passUnretained(event) }
     // Every tapped type must consume pendingWarp: clicks carry delta fields
     // too, and a warp displacement can fold into whichever event comes next.
     let dx = CGFloat(event.getDoubleValueField(.mouseEventDeltaX)) - pendingWarp.x
@@ -41,7 +43,36 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     // plain assignment is correct only because the accumulated value was
     // consumed into dx/dy above
     pendingWarp = applied
-    event.location = virtualPos
+
+    // A press in a hidden native bar would arm a window drag (and a
+    // double-click would run the system action), so it is withheld. To
+    // everything downstream the button stays up: drags arrive as plain moves,
+    // the release is dropped, and an unmoved press is replayed as one click.
+    var kind = type
+    if kind == .leftMouseDown { bandPress = nil }
+    if kind == .leftMouseDragged, let press = bandPress {
+        if hypot(virtualPos.x - press.point.x, virtualPos.y - press.point.y) > bandClickSlop {
+            bandPress = (press.point, false)
+        }
+        event.type = .mouseMoved
+        kind = .mouseMoved
+    }
+
+    // Presses and drags land off the resize zone. The cursor itself stays at
+    // virtualPos, so mouseMoved keeps the full reach.
+    let location = kind == .mouseMoved ? virtualPos : area.clampedClick(virtualPos)
+    if kind == .leftMouseDown, area.inDragBand(virtualPos) {
+        bandPress = (location, true)
+        CGWarpMouseCursorPosition(virtualPos)
+        return nil
+    }
+    if kind == .leftMouseUp, let press = bandPress {
+        bandPress = nil
+        if press.click { DispatchQueue.main.async { postBandClick(at: press.point) } }
+        CGWarpMouseCursorPosition(virtualPos)
+        return nil
+    }
+    event.location = location
     // A pinned location with a large raw delta would keep delta-reading
     // consumers moving through the clamp.
     event.setDoubleValueField(.mouseEventDeltaX, value: Double(applied.x))
@@ -51,6 +82,22 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     // pin, so a change-gated warp would never fire where the cursor leaks.
     CGWarpMouseCursorPosition(virtualPos)
     return Unmanaged.passUnretained(event)
+}
+
+// Tags the replayed click so the tap passes it through untouched.
+let bandClickTag: Int64 = 0x63_6c_61_6d
+
+// Further than this and a withheld press was a drag, not a click.
+let bandClickSlop: CGFloat = 4
+
+func postBandClick(at p: CGPoint) {
+    for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+        guard let e = CGEvent(mouseEventSource: nil, mouseType: type,
+                              mouseCursorPosition: p, mouseButton: .left) else { return }
+        e.setIntegerValueField(.eventSourceUserData, value: bandClickTag)
+        e.setIntegerValueField(.mouseEventClickState, value: 1)
+        e.post(tap: .cghidEventTap)
+    }
 }
 
 // Returns whether the tap came up. False is never fatal: the app keeps
