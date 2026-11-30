@@ -34,10 +34,14 @@ func cornerRadius(fromRadii radii: [CGFloat]) -> CGFloat? {
     radii.max()
 }
 
-// Before macOS 26 every standard window rounded at 10. Without a
-// measurement on 26 and later, 18 covers the common window radii.
-func fallbackCornerRadius(macOSMajor: Int) -> CGFloat {
-    macOSMajor < 26 ? 10 : 18
+// A windowed game always has rounded corners, so a zero reading came from
+// another window at the same frame or a failed read, and square corners
+// would let corner clicks through to the app behind. Without a usable
+// reading: before macOS 26 every standard window rounded at 10, and on 26
+// and later 18 covers the common window radii.
+func windowedCornerRadius(measured: CGFloat?, macOSMajor: Int) -> CGFloat {
+    if let measured, measured > 0 { return measured }
+    return macOSMajor < 26 ? 10 : 18
 }
 
 // Resize hit zones are measured from the full window frame, not the cursor clamp.

@@ -173,11 +173,14 @@ struct JailMathTests {
         checkEq(cornerRadius(fromRadii: [12, 12, 12, 12]), 12, "uniform radii read as is")
         checkEq(cornerRadius(fromRadii: [10, 12, 10, 16]), 16,
                 "the largest corner wins, so no corner lets a click through")
-        checkEq(cornerRadius(fromRadii: [0, 0, 0, 0]), 0, "square corners stay square")
+        checkEq(cornerRadius(fromRadii: [0, 0, 0, 0]), 0, "square radii read as zero")
         checkEq(cornerRadius(fromRadii: []), nil, "no radii is no measurement")
-        checkEq(fallbackCornerRadius(macOSMajor: 13), 10, "macOS 13 windows round at 10")
-        checkEq(fallbackCornerRadius(macOSMajor: 15), 10, "macOS 15 windows round at 10")
-        checkEq(fallbackCornerRadius(macOSMajor: 26), 18, "macOS 26 without a measurement uses 18")
+        checkEq(windowedCornerRadius(measured: 12, macOSMajor: 26), 12, "a measured radius is used")
+        checkEq(windowedCornerRadius(measured: nil, macOSMajor: 13), 10, "macOS 13 windows round at 10")
+        checkEq(windowedCornerRadius(measured: nil, macOSMajor: 15), 10, "macOS 15 windows round at 10")
+        checkEq(windowedCornerRadius(measured: nil, macOSMajor: 26), 18, "macOS 26 without a measurement uses 18")
+        checkEq(windowedCornerRadius(measured: 0, macOSMajor: 26), 18,
+                "a zero reading falls back, so corner clicks stay on the window")
     }
 
     static func jailClampTests() {

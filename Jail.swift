@@ -46,8 +46,8 @@ var clampSource: ClampSource?
 var measuredCornerRadius: (frame: CGRect, radius: CGFloat)?
 
 var jailCornerRadius: CGFloat {
-    measuredCornerRadius?.radius ?? fallbackCornerRadius(
-        macOSMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+    windowedCornerRadius(measured: measuredCornerRadius?.radius,
+                         macOSMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
 }
 var virtualPos = CGPoint.zero
 var engaged = false
