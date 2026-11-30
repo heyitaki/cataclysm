@@ -30,16 +30,26 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
     if type == .leftMouseUp, engageDeferred {
         DispatchQueue.main.async { refresh(leftReleased: true) }
     }
-    guard engaged, let area = clampArea,
-          event.getIntegerValueField(.eventSourceUserData) != bandClickTag
-    else { return Unmanaged.passUnretained(event) }
+    // A replayed band click is posted at the cursor and only relocated here:
+    // posting at the click point would move the cursor there.
+    if event.getIntegerValueField(.eventSourceUserData) == bandClickTag {
+        event.location = bandClickPoint
+        return Unmanaged.passUnretained(event)
+    }
+    guard engaged, let area = clampArea else { return Unmanaged.passUnretained(event) }
+    // Clicks can re-associate the cursor, and the hand then drags the real
+    // cursor until the next refresh heals it. Reasserting on every event costs
+    // about as much as the warp below.
+    CGAssociateMouseAndMouseCursorPosition(0)
+    let rawLocation = event.location
     let raw = CGPoint(x: event.getDoubleValueField(.mouseEventDeltaX),
                       y: event.getDoubleValueField(.mouseEventDeltaY))
-    let split = handMotion(raw: raw, pendingWarp: pendingWarp, button: buttonTypes.contains(type))
+    let motion = handMotion(raw: raw, location: rawLocation, previous: lastRawLocation,
+                            button: buttonTypes.contains(type))
+    lastRawLocation = rawLocation
     let old = virtualPos
-    virtualPos = area.clamped(CGPoint(x: old.x + split.motion.x, y: old.y + split.motion.y))
+    virtualPos = area.clamped(CGPoint(x: old.x + motion.x, y: old.y + motion.y))
     let applied = CGPoint(x: virtualPos.x - old.x, y: virtualPos.y - old.y)
-    pendingWarp = CGPoint(x: split.unconsumed.x + applied.x, y: split.unconsumed.y + applied.y)
     // Warp every event: a stray re-association is undetectable, since a cursor
     // position read still returns what we last wrote, and at a corner both axes
     // pin, so a change-gated warp would never fire where the cursor leaks.
@@ -98,10 +108,14 @@ let bandClickTag: Int64 = 0x63_6c_61_6d
 // Further than this and a withheld press was a drag, not a click.
 let bandClickSlop: CGFloat = 4
 
+// Where the tap relocates the replayed click.
+var bandClickPoint = CGPoint.zero
+
 func postBandClick(at p: CGPoint) {
+    bandClickPoint = p
     for type in [CGEventType.leftMouseDown, .leftMouseUp] {
         guard let e = CGEvent(mouseEventSource: nil, mouseType: type,
-                              mouseCursorPosition: p, mouseButton: .left) else { return }
+                              mouseCursorPosition: cursorLocation(), mouseButton: .left) else { return }
         e.setIntegerValueField(.eventSourceUserData, value: bandClickTag)
         e.setIntegerValueField(.mouseEventClickState, value: 1)
         e.post(tap: .cghidEventTap)

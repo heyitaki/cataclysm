@@ -16,17 +16,13 @@ func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
     return min(max(v, lo), hi)
 }
 
-// A warp's displacement folds into the next movement's raw delta, so a move
-// subtracts it to leave the hand's motion. A press or release carries no hand
-// motion and only sometimes carries the fold: one that does consumes it, one
-// that does not leaves it for the next move. Subtracting a fold the click
-// never carried would move a still cursor on every click.
-func handMotion(raw: CGPoint, pendingWarp: CGPoint, button: Bool) -> (motion: CGPoint, unconsumed: CGPoint) {
-    guard button else {
-        return (CGPoint(x: raw.x - pendingWarp.x, y: raw.y - pendingWarp.y), .zero)
-    }
-    let carried = abs(raw.x - pendingWarp.x) < 0.5 && abs(raw.y - pendingWarp.y) < 0.5
-    return (.zero, carried ? .zero : pendingWarp)
+// Raw deltas include the cursor displacement since the previous raw event.
+// Subtract that location change to leave hand motion. Presses and releases
+// carry no hand motion.
+func handMotion(raw: CGPoint, location: CGPoint, previous: CGPoint, button: Bool) -> CGPoint {
+    guard !button else { return .zero }
+    return CGPoint(x: raw.x - (location.x - previous.x),
+                   y: raw.y - (location.y - previous.y))
 }
 
 // The largest corner keeps the clamp inside every rounded edge.

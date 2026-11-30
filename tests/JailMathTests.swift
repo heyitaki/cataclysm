@@ -154,16 +154,22 @@ struct JailMathTests {
     }
 
     static func handMotionTests() {
-        let pending = CGPoint(x: 0, y: 2)
-        let move = handMotion(raw: CGPoint(x: 1, y: 2), pendingWarp: pending, button: false)
-        checkEq(move.motion, CGPoint(x: 1, y: 0), "a move's raw delta minus the folded warp is hand motion")
-        checkEq(move.unconsumed, CGPoint.zero, "a move always consumes the pending warp")
-        let still = handMotion(raw: .zero, pendingWarp: pending, button: true)
-        checkEq(still.motion, CGPoint.zero, "a click without the fold does not move the cursor")
-        checkEq(still.unconsumed, pending, "a click without the fold leaves it for the next move")
-        let carried = handMotion(raw: pending, pendingWarp: pending, button: true)
-        checkEq(carried.motion, CGPoint.zero, "a click carrying the fold does not move the cursor")
-        checkEq(carried.unconsumed, CGPoint.zero, "a click carrying the fold consumes it")
+        // A warp the window server applied moves the raw location, and the
+        // same displacement rides in the raw delta.
+        let afterWarp = handMotion(raw: CGPoint(x: -56, y: -3), location: CGPoint(x: 2234, y: 1414),
+                                   previous: CGPoint(x: 2289, y: 1417), button: false)
+        checkEq(afterWarp, CGPoint(x: -1, y: 0), "a move carrying a warp yields only the hand's motion")
+        // Events queued before the warp landed keep the old location and carry
+        // no fold, so the whole delta is hand motion.
+        let queued = handMotion(raw: CGPoint(x: -4, y: 0), location: CGPoint(x: 2293, y: 1417),
+                                previous: CGPoint(x: 2293, y: 1417), button: false)
+        checkEq(queued, CGPoint(x: -4, y: 0), "a move queued before a warp keeps its full delta")
+        let still = handMotion(raw: .zero, location: CGPoint(x: 900, y: 500),
+                               previous: CGPoint(x: 900, y: 500), button: true)
+        checkEq(still, CGPoint.zero, "a still click does not move the cursor")
+        let carried = handMotion(raw: CGPoint(x: 0, y: 2), location: CGPoint(x: 900, y: 502),
+                                 previous: CGPoint(x: 900, y: 500), button: true)
+        checkEq(carried, CGPoint.zero, "a click carrying a warp does not move the cursor")
     }
 
     // The jail's arc comes from the window server's corner radii. Before

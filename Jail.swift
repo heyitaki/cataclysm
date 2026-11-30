@@ -64,10 +64,9 @@ var onEngagedChange: ((Bool) -> Void)?
 // Runtime gate for the whole jail feature: the panel toggle and the hotkey
 // flip it and call refresh().
 var jailEnabled = true
-// A warp folds its displacement into the next mouse event's delta. Track it
-// so integration sees only hand movement, otherwise our own warps feed back
-// and the cursor rockets away.
-var pendingWarp = CGPoint.zero
+// The last tap event's raw location, where the window server had the cursor.
+// Separates warp displacement from hand motion.
+var lastRawLocation = CGPoint.zero
 // refresh() held off engaging because the left button was down when it
 // would have engaged (a title-bar drag that activated the game). Ends at the
 // release: the tap's mouse-up hook refreshes so the cursor snaps into the
@@ -294,8 +293,8 @@ func setEngaged(_ on: Bool) {
     if on == engaged { return }
     engaged = on
     if on {
-        // Disassociate first so this warp folds into the next delta the same
-        // way every later warp does and pendingWarp stays honest.
+        // Disassociate first so the warp's displacement appears in the next
+        // event's delta and raw location together.
         CGAssociateMouseAndMouseCursorPosition(0)
         let loc = cursorLocation()
         // Whole points: the warp drops any fraction, which would leave the
@@ -303,11 +302,10 @@ func setEngaged(_ on: Bool) {
         let whole = CGPoint(x: loc.x.rounded(), y: loc.y.rounded())
         let target = clampArea.map { $0.clamped(whole) } ?? whole
         virtualPos = target
-        pendingWarp = CGPoint(x: target.x - loc.x, y: target.y - loc.y)
+        lastRawLocation = loc
         CGWarpMouseCursorPosition(virtualPos)
     } else {
         bandPress = nil
-        pendingWarp = .zero
         CGAssociateMouseAndMouseCursorPosition(1)
     }
     // After the cursor work, so an observer reads a settled state.
@@ -375,9 +373,6 @@ func refresh(leftReleased: Bool = false) {
     // sit outside the new rect until the next move event.
     let target = area.clamped(virtualPos)
     if target != virtualPos {
-        // accumulate: the last tap event's warp may be unconsumed
-        pendingWarp.x += target.x - virtualPos.x
-        pendingWarp.y += target.y - virtualPos.y
         virtualPos = target
         CGWarpMouseCursorPosition(virtualPos)
     }
