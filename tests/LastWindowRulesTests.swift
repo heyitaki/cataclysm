@@ -53,12 +53,18 @@ struct LastWindowRulesTests {
     }
 
     static func triggerTests() {
-        check(closeCanTriggerQuit(closedWindowWasStandard: true, wasActiveAtClose: true),
-              "trigger: standard window closed in the frontmost app")
-        check(!closeCanTriggerQuit(closedWindowWasStandard: false, wasActiveAtClose: true),
-              "trigger: splash, dialog or palette never starts a check")
-        check(!closeCanTriggerQuit(closedWindowWasStandard: true, wasActiveAtClose: false),
-              "trigger: a background app closing its own window never starts a check")
+        func trigger(standard: Bool = true, active: Bool = false, click: TimeInterval? = nil) -> Bool {
+            closeCanTriggerQuit(closedWindowWasStandard: standard, wasActiveAtClose: active,
+                                secondsSinceClickOnApp: click)
+        }
+        check(trigger(active: true), "trigger: standard window closed in the frontmost app")
+        check(!trigger(standard: false, active: true), "trigger: splash, dialog or palette never starts a check")
+        check(!trigger(), "trigger: a background app closing its own window never starts a check")
+        check(trigger(click: 0.05), "trigger: a click on a background window's close button")
+        check(!trigger(click: lastWindowClickLimit + 0.5),
+              "trigger: an older click on the app does not count")
+        check(!trigger(standard: false, click: 0.05),
+              "trigger: a click that closes a palette or dialog never starts a check")
     }
 
     static func exemptionTests() {

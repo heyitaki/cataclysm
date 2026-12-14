@@ -1,15 +1,18 @@
 // Last-window quit rules, separate from Accessibility and AppKit so the
 // decision can be tested without observing or quitting real applications.
-// Only a foreground standard-window close can start a check. An unknown
-// count from Accessibility or the window server keeps the app running.
+// A standard-window close in the frontmost app or one the user clicked can
+// start a check. An unknown count keeps the app running.
 
 import Foundation
 
 let lastWindowQuitDelay: TimeInterval = 5
 let lastWindowLaunchGrace: TimeInterval = 10
+let lastWindowClickLimit: TimeInterval = 1
 
-func closeCanTriggerQuit(closedWindowWasStandard: Bool, wasActiveAtClose: Bool) -> Bool {
-    closedWindowWasStandard && wasActiveAtClose
+func closeCanTriggerQuit(closedWindowWasStandard: Bool, wasActiveAtClose: Bool,
+                         secondsSinceClickOnApp: TimeInterval?) -> Bool {
+    closedWindowWasStandard
+        && (wasActiveAtClose || secondsSinceClickOnApp.map { $0 < lastWindowClickLimit } ?? false)
 }
 
 // Info.plist identifies menu bar apps even while they show a Dock icon,

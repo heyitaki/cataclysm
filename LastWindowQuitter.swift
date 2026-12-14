@@ -1,7 +1,10 @@
 // Last-window observation uses a dedicated run loop to protect the mouse
-// taps from unresponsive apps. Stale close callbacks are ignored and Space
-// rescans are coalesced. The quit decision and window-server veto run on main,
-// with a generation check to discard results from before a stop or restart.
+// taps from unresponsive apps. A listen-only click tap on that run loop
+// records which app the user last clicked, so a close-button click on a
+// background window counts as the user's close without delaying the click.
+// Stale close callbacks are ignored and Space rescans are coalesced. The quit
+// decision and window-server veto run on main, with a generation check to
+// discard results from before a stop or restart.
 
 import AppKit
 import ApplicationServices
@@ -59,8 +62,11 @@ final class LastWindowQuitter {
     private var axRunLoop: CFRunLoop?
     private var queuedWork: [() -> Void] = []
 
-    // Only the AX thread touches app entries, including their timers.
+    // Only the AX thread touches app entries, timers and click tracking.
     private var apps: [pid_t: WatchedApp] = [:]
+    private var clickTap: CFMachPort?
+    private var clickTapSource: CFRunLoopSource?
+    private var lastClick: (pid: pid_t, time: CFAbsoluteTime)?
     private var menuBarApps: Set<NSRunningApplication> = []
     private var lastIdleWake: CFAbsoluteTime = 0
     private var spaceRescanQueued = false
@@ -121,6 +127,7 @@ final class LastWindowQuitter {
         }
         let runningApps = NSWorkspace.shared.runningApplications
         enqueue {
+            self.startClickTap()
             self.menuBarApps = self.menuBarApps.filter { !$0.isTerminated }
             for app in runningApps { self.watch(app, generation: generation) }
         }
@@ -136,6 +143,7 @@ final class LastWindowQuitter {
         }
         workspaceObservers.removeAll()
         enqueue {
+            self.stopClickTap()
             for pid in Array(self.apps.keys) { self.unwatch(pid) }
         }
     }
@@ -188,12 +196,16 @@ final class LastWindowQuitter {
             guard let wasStandard = watched.windows.removeValue(forKey: element) else { return }
             guard CFAbsoluteTimeGetCurrent() - lastIdleWake < lastWindowCallbackLagLimit else { return }
             let wasActive = watched.app.isActive
+            let secondsSinceClickOnApp = lastClick.flatMap { click in
+                click.pid == pid ? CFAbsoluteTimeGetCurrent() - click.time : nil
+            }
 
             // Apps not launched through LaunchServices have no launch date,
             // so the grace counts from when watching began.
             let secondsSinceLaunchAtClose = Date().timeIntervalSince(watched.app.launchDate ?? watched.firstSeen)
             guard closeCanTriggerQuit(closedWindowWasStandard: wasStandard,
-                                      wasActiveAtClose: wasActive) else { return }
+                                      wasActiveAtClose: wasActive,
+                                      secondsSinceClickOnApp: secondsSinceClickOnApp) else { return }
             watched.pendingCheck?.invalidate()
             watched.pendingCheck = Timer.scheduledTimer(withTimeInterval: lastWindowQuitDelay, repeats: false) {
                 [weak self, weak watched] _ in
@@ -310,6 +322,40 @@ final class LastWindowQuitter {
         thread.name = "Cataclysm last-window Accessibility"
         axThread = thread
         thread.start()
+    }
+
+    private func startClickTap() {
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgAnnotatedSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+            eventsOfInterest: 1 << CGEventType.leftMouseUp.rawValue,
+            callback: { _, type, event, userInfo in
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
+                let quitter = Unmanaged<LastWindowQuitter>.fromOpaque(userInfo).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let tap = quitter.clickTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                } else if type == .leftMouseUp {
+                    quitter.lastClick = (pid_t(event.getIntegerValueField(.eventTargetUnixProcessID)),
+                                         CFAbsoluteTimeGetCurrent())
+                }
+                return Unmanaged.passUnretained(event)
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
+        clickTap = tap
+        clickTapSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), clickTapSource, .defaultMode)
+        CGEvent.tapEnable(tap: tap, enable: true)
+    }
+
+    private func stopClickTap() {
+        if let tap = clickTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        if let source = clickTapSource {
+            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .defaultMode)
+        }
+        clickTap = nil
+        clickTapSource = nil
+        lastClick = nil
     }
 
     private func track(_ window: AXUIElement, in watched: WatchedApp) {
