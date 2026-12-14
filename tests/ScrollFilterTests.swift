@@ -38,12 +38,12 @@ func run(_ inputs: [AxisDeltas], _ config: ScrollAxisConfig) -> [AxisDeltas] {
 func decide(vertical: AxisDeltas, horizontal: AxisDeltas = idleAxis,
             continuous: Bool = false, phase: Int64 = 0, momentum: Int64 = 0,
             vConfig: ScrollAxisConfig = cfg(), hConfig: ScrollAxisConfig = cfg(),
-            alt: Bool = false, time: Double = 0,
+            time: Double = 0,
             state: inout ScrollFilterState) -> ScrollDecision {
     decideScrollEvent(vertical: vertical, horizontal: horizontal,
                       isContinuous: continuous, scrollPhase: phase, momentumPhase: momentum,
                       verticalConfig: vConfig, horizontalConfig: hConfig,
-                      altTrackpadDetection: alt, time: time, state: &state)
+                      time: time, state: &state)
 }
 
 func makeScrollEvent() -> CGEvent? {
@@ -225,29 +225,20 @@ struct ScrollFilterTests {
                                        horizontal: nil),
                 "phase-bearing zero-emit passes with zero deltas")
 
-        // Trackpad pass-through, and the rule that momentum is never modified
-        // regardless of the alternate-detection flag.
+        // Trackpad pass-through, and the rule that momentum is never modified.
         state = ScrollFilterState()
         checkEq(decide(vertical: notch, continuous: true, vConfig: v3, state: &state),
                 ScrollDecision.passUnchanged, "continuous event passes unchanged")
         state = ScrollFilterState()
-        checkEq(decide(vertical: notch, momentum: 1, vConfig: v3, alt: true, state: &state),
-                ScrollDecision.passUnchanged, "alt detection: momentum passes unchanged")
-        state = ScrollFilterState()
         checkEq(decide(vertical: notch, momentum: 1, vConfig: v3, state: &state),
                 ScrollDecision.passUnchanged, "momentum never modified")
 
-        // The alternate detection widens what counts as a trackpad: a
-        // phase-bearing non-continuous event passes untouched with the flag
-        // and is rewritten without it.
-        state = ScrollFilterState()
-        checkEq(decide(vertical: notch, phase: 2, alt: true, state: &state),
-                ScrollDecision.passUnchanged, "alt detection: scroll phase passes unchanged")
+        // A phase-bearing non-continuous event is a wheel event: rewritten.
         state = ScrollFilterState()
         checkEq(decide(vertical: notch, phase: 2, state: &state),
                 ScrollDecision.rewrite(vertical: AxisDeltas(line: 1, point: 8, fixedPt: 1.0),
                                        horizontal: nil),
-                "without alt detection the same event is rewritten")
+                "scroll phase alone does not mark a trackpad")
 
         // Residue carries within a burst and resets across a >250ms idle gap,
         // in both direction slots; an implementation resetting only the

@@ -205,7 +205,6 @@ func decideScrollEvent(
     momentumPhase: Int64,
     verticalConfig: ScrollAxisConfig,
     horizontalConfig: ScrollAxisConfig,
-    altTrackpadDetection: Bool,
     time: Double,
     state: inout ScrollFilterState
 ) -> ScrollDecision {
@@ -221,9 +220,6 @@ func decideScrollEvent(
     state.horizontalConfig = horizontalConfig
 
     if isContinuous || momentumPhase != 0 {
-        return .passUnchanged
-    }
-    if altTrackpadDetection && scrollPhase != 0 {
         return .passUnchanged
     }
 

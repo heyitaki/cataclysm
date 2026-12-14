@@ -200,7 +200,6 @@ let scrollCallback: CGEventTapCallBack = { _, type, event, _ in
         momentumPhase: momentumPhase,
         verticalConfig: scrollVerticalConfig,
         horizontalConfig: scrollHorizontalConfig,
-        altTrackpadDetection: scrollAltDetection,
         time: time,
         state: &scrollState)
 

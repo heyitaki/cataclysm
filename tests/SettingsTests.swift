@@ -79,7 +79,6 @@ struct SettingsTests {
         checkEq(s.linesPerNotch, 1, "default: 1 line per notch")
         checkEq(s.mulThousandths, 1_000, "default: multiplier 1.0")
         checkEq(s.pointerSpeedThousandths, 1_000, "default: pointer speed 1.0")
-        checkEq(s.altTrackpadDetection, false, "default: alt detection off")
         checkEq(s.hotkeyKeyCode, 37, "default: hotkey key L")
         checkEq(s.hotkeyModifiers, 0x0100 | 0x0800, "default: hotkey cmd+alt")
         checkEq(s.launchAtLogin, true, "default: launch at login")
@@ -156,11 +155,11 @@ struct SettingsTests {
 
         // NSNumber bridges booleans to Int (true is 1) and numbers to Bool,
         // so the boolean/number distinction has to be checked explicitly.
-        // Keys are chosen so coercion and fallback differ: altTrackpadDetection
-        // defaults false (coercing 1 would read true), telemetryLastAttempt
+        // Keys are chosen so coercion and fallback differ: jailEnabled
+        // defaults true (coercing 0 would read false), telemetryLastAttempt
         // defaults absent (coercing true would read 1.0).
-        store.set(1, forKey: Settings.Key.altTrackpadDetection)
-        checkEq(s.altTrackpadDetection, false, "bool: stored number falls back")
+        store.set(0, forKey: Settings.Key.jailEnabled)
+        checkEq(s.jailEnabled, true, "bool: stored number falls back")
         store.set(true, forKey: Settings.Key.telemetryLastAttempt)
         checkEq(s.telemetryLastAttempt, nil, "double: stored boolean falls back")
 

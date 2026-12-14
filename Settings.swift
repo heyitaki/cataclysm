@@ -35,7 +35,6 @@ final class Settings: ObservableObject {
         static let flattenNotches = "scroll.flatten"
         static let linesPerNotch = "scroll.linesPerNotch"
         static let mulThousandths = "scroll.mulThousandths"
-        static let altTrackpadDetection = "scroll.altTrackpadDetection"
         static let hotkeyKeyCode = "hotkey.keyCode"
         static let hotkeyModifiers = "hotkey.modifiers"
         static let launchAtLogin = "app.launchAtLogin"
@@ -61,7 +60,7 @@ final class Settings: ObservableObject {
             enabled, jailEnabled, targetBundleID, targetDisplayName,
             accelerationOff, pointerSpeedThousandths,
             invertVertical, invertHorizontal, flattenNotches,
-            linesPerNotch, mulThousandths, altTrackpadDetection,
+            linesPerNotch, mulThousandths,
             hotkeyKeyCode, hotkeyModifiers, launchAtLogin, telemetryEnabled,
         ]
     }
@@ -203,11 +202,6 @@ final class Settings: ObservableObject {
     var mulThousandths: Int {
         get { clampedMulThousandths(int(Key.mulThousandths, or: Default.mulThousandths)) }
         set { store(clampedMulThousandths(newValue), forKey: Key.mulThousandths) }
-    }
-
-    var altTrackpadDetection: Bool {
-        get { bool(Key.altTrackpadDetection, or: false) }
-        set { store(newValue, forKey: Key.altTrackpadDetection) }
     }
 
     // The chord validates as a pair (Hotkey.swift's isValidStoredHotkey): a

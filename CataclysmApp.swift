@@ -20,7 +20,6 @@ var scrollVerticalConfig = ScrollAxisConfig(
     invert: true, flatten: true, linesPerNotch: 1, mulThousandths: 1_000)
 var scrollHorizontalConfig = ScrollAxisConfig(
     invert: true, flatten: true, linesPerNotch: 1, mulThousandths: 1_000)
-var scrollAltDetection = false
 var scrollDump = false
 
 @main
@@ -801,11 +800,6 @@ final class AppRuntime {
         applyScrollConfigs()
     }
 
-    func setAltTrackpadDetection(_ on: Bool) {
-        settings.altTrackpadDetection = on
-        applyScrollConfigs()
-    }
-
     // MARK: - Hotkey
 
     // Persist first, then register: a chord another app owns still stores and
@@ -881,7 +875,6 @@ final class AppRuntime {
     private func applyScrollConfigs() {
         scrollVerticalConfig = settings.verticalScrollConfig
         scrollHorizontalConfig = settings.horizontalScrollConfig
-        scrollAltDetection = settings.altTrackpadDetection
     }
 
     // Menu Quit: restore the acceleration property, re-associate
@@ -1287,11 +1280,6 @@ struct PanelView: View {
                           failed: scrollFailed,
                           held: false,
                           set: { AppRuntime.shared.setFlattenNotches($0) })
-            featureToggle("Fallback trackpad detection",
-                          isOn: settings.altTrackpadDetection,
-                          failed: scrollFailed,
-                          held: false,
-                          set: { AppRuntime.shared.setAltTrackpadDetection($0) })
             staticRow { HotkeyRow(state: state, settings: settings) }
             stepperRow("Lines per notch",
                        value: settings.linesPerNotch, range: 1...1000,
