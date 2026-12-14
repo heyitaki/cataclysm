@@ -8,7 +8,7 @@ APP = build/Cataclysm.app
 .DELETE_ON_ERROR:
 
 # Explicit source list; a *.swift glob would silently pick up any stray file.
-APP_SOURCES = CataclysmApp.swift Startup.swift Watcher.swift Jail.swift JailMath.swift TapHost.swift PointerAccel.swift ScrollFilter.swift Settings.swift PanelMath.swift GamePicker.swift Hotkey.swift HotkeyCenter.swift MenuBarIcon.swift Telemetry.swift LastWindowRules.swift LastWindowQuitter.swift
+APP_SOURCES = CataclysmApp.swift Startup.swift Watcher.swift Jail.swift JailMath.swift TapHost.swift PointerAccel.swift ScrollFilter.swift Settings.swift PanelMath.swift GamePicker.swift Hotkey.swift HotkeyCenter.swift MenuBarIcon.swift Telemetry.swift KeyMapMath.swift KeyRemap.swift LastWindowRules.swift LastWindowQuitter.swift
 
 # Extra codesign flags (e.g. --timestamp); local builds stay offline-friendly
 # without any.
@@ -99,17 +99,18 @@ build/Cataclysm.icns: packaging/icon.png
 # ScrollFilter.swift for the clamp helpers and Hotkey.swift for the
 # stored-chord validation, and Telemetry reads its bookkeeping through
 # Settings.
-TEST_BINARIES = build/scrollfilter-tests build/settings-tests build/startup-tests build/panelmath-tests build/gamepicker-tests build/hotkey-tests build/watcher-tests build/jailmath-tests build/telemetry-tests build/lastwindowrules-tests
+TEST_BINARIES = build/scrollfilter-tests build/settings-tests build/startup-tests build/panelmath-tests build/gamepicker-tests build/hotkey-tests build/watcher-tests build/jailmath-tests build/telemetry-tests build/keymap-tests build/lastwindowrules-tests
 
 build/scrollfilter-tests: ScrollFilter.swift tests/ScrollFilterTests.swift
-build/settings-tests: Settings.swift ScrollFilter.swift Hotkey.swift tests/SettingsTests.swift
+build/settings-tests: Settings.swift ScrollFilter.swift Hotkey.swift KeyMapMath.swift tests/SettingsTests.swift
 build/startup-tests: Startup.swift tests/StartupTests.swift
 build/panelmath-tests: PanelMath.swift tests/PanelMathTests.swift
 build/gamepicker-tests: GamePicker.swift tests/GamePickerTests.swift
 build/hotkey-tests: Hotkey.swift tests/HotkeyTests.swift
 build/watcher-tests: Watcher.swift tests/WatcherTests.swift
 build/jailmath-tests: JailMath.swift tests/JailMathTests.swift
-build/telemetry-tests: Telemetry.swift Settings.swift ScrollFilter.swift Hotkey.swift tests/TelemetryTests.swift
+build/telemetry-tests: Telemetry.swift Settings.swift ScrollFilter.swift Hotkey.swift KeyMapMath.swift tests/TelemetryTests.swift
+build/keymap-tests: KeyMapMath.swift tests/KeyMapTests.swift
 build/lastwindowrules-tests: LastWindowRules.swift tests/LastWindowRulesTests.swift
 
 build/%-tests:

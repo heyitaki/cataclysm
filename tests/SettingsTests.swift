@@ -59,9 +59,31 @@ struct SettingsTests {
         clampTests()
         hotkeyTests()
         resetTests()
+        keyRulesTests()
         cleanup()
         print("\(passed) passed, \(failed) failed")
         exit(failed == 0 ? 0 : 1)
+    }
+
+    static func keyRulesTests() {
+        let store = scratch("keys")
+        let s = Settings(defaults: store)
+        checkEq(s.keyRules, [], "keys: default empty")
+        checkEq(Settings.Key.keyRules, "keys.rules", "keys: stable storage key")
+        let rules = [KeyRule(keyboardID: "12815:20480", scope: nil,
+                             trigger: KeyChord(key: 0xE2), output: KeyChord(key: 0xE3))]
+        s.keyRules = rules
+        checkEq(s.keyRules, rules, "keys: round trip")
+        check(store.object(forKey: "keys.rules") is String, "keys: stored as JSON string")
+        store.set("garbage", forKey: "keys.rules")
+        checkEq(s.keyRules, [], "keys: garbage falls back to empty")
+        checkEq(store.string(forKey: "keys.rules"), "garbage", "keys: read never rewrites")
+        store.set(123, forKey: "keys.rules")
+        checkEq(s.keyRules, [], "keys: wrong type falls back to empty")
+        s.keyRules = rules
+        s.resetToDefaults()
+        checkEq(s.keyRules, [], "keys: reset clears rules")
+        check(store.object(forKey: "keys.rules") == nil, "keys: reset removes storage")
     }
 
     static func defaultsTests() {

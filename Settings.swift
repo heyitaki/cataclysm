@@ -38,6 +38,7 @@ final class Settings: ObservableObject {
         static let quitOnLastWindowClose = "apps.quitOnLastWindowClose"
         static let hotkeyKeyCode = "hotkey.keyCode"
         static let hotkeyModifiers = "hotkey.modifiers"
+        static let keyRules = "keys.rules"
         static let launchAtLogin = "app.launchAtLogin"
         static let lastRegisteredVersion = "app.lastRegisteredVersion"
         static let telemetryEnabled = "telemetry.enabled"
@@ -62,7 +63,7 @@ final class Settings: ObservableObject {
             accelerationOff, pointerSpeedThousandths,
             invertVertical, invertHorizontal, flattenNotches,
             linesPerNotch, mulThousandths, quitOnLastWindowClose,
-            hotkeyKeyCode, hotkeyModifiers, launchAtLogin, telemetryEnabled,
+            hotkeyKeyCode, hotkeyModifiers, keyRules, launchAtLogin, telemetryEnabled,
         ]
     }
 
@@ -231,6 +232,24 @@ final class Settings: ObservableObject {
     var hotkeyModifiers: Int {
         get { storedHotkey.modifiers }
         set { store(newValue, forKey: Key.hotkeyModifiers) }
+    }
+
+    var keyRules: [KeyRule] {
+        get {
+            guard let json = defaults.object(forKey: Key.keyRules) as? String else { return [] }
+            return decodeKeyRules(json)
+        }
+        set { store(encodeKeyRules(newValue), forKey: Key.keyRules) }
+    }
+
+    // Fn belongs to macOS, so it has no Cataclysm preference or reset key.
+    func storeFunctionKeys(_ enabled: Bool) -> Bool {
+        objectWillChange.send()
+        CFPreferencesSetValue("com.apple.keyboard.fnState" as CFString,
+                              NSNumber(value: enabled), kCFPreferencesAnyApplication,
+                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        return CFPreferencesSynchronize(kCFPreferencesAnyApplication,
+                                        kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
     }
 
     // Ships checked: the app

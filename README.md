@@ -25,6 +25,10 @@ Everything lives in the menu bar dropdown. The cursor lock holds only while the 
 
 For input, Cataclysm only clamps and rewrites your own. It never generates clicks, movement or any other input.
 
+## Keyboard
+
+Open **Keyboard** to record key or combination rules for a keyboard model, either Everywhere or in one app. App rules override matching Everywhere rules. Single-key rules override saved System Settings mappings per source key, keeping the other mappings. Combinations currently apply to every keyboard and rewrite key events, so games polling held modifiers may still see the original modifiers. Recording pauses mappings and captures Esc too, so use Cancel to stop. Unsaved mappings on keyboards Cataclysm was not managing are restored after recording. The Fn checkbox mirrors System Settings for every keyboard. Turning Cataclysm off or quitting restores saved macOS modifier mappings on managed keyboards. `--dump-keys` logs keycodes, flags and nonzero event fields for diagnosing keyboard events.
+
 ## Crash recovery
 
 If Cataclysm is force-quit or crashes at the wrong moment, the cursor can be left disconnected from the mouse. A watcher registered as a login item reconnects it within about a second, or ten if launchd has to restart the watcher too. The dropdown warns when the watcher is not registered. If the cursor is still stuck, log out and back in.

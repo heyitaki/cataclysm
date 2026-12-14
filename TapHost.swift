@@ -268,6 +268,125 @@ func stopScrollTap() {
     scrollTap = nil
 }
 
+var keyTap: CFMachPort?
+var keyDump = false
+var keyFrontmostBundleID: String?
+var keyRules: [KeyRule] = []
+var keyCapture: KeyCapture?
+var keyCombinationState = KeyCombinationState()
+
+let keyMask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
+    | (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
+
+func senderKeyboardID(_ event: CGEvent) -> String? {
+    // ponytail: sender is unknown, use the dump-keys probe with two keyboards before filtering by device.
+    nil
+}
+
+// Keep capture alive through releases so neither step leaks an orphan key-up.
+final class KeyCapture {
+    var onChord: ((KeyChord) -> Void)?
+    var onDrain: (() -> Void)?
+    var onUnsupported: ((String) -> Void)?
+    private(set) var stopping = false
+    private var down = Set<Int>()
+    private var flags: UInt64 = 0
+    private var recorder = KeyRecorder()
+    private var waitingForRelease = false
+
+    func cancel() {
+        stopping = true
+        onDrain?()
+    }
+
+    func consume(keycode: Int, type: CGEventType, flags: UInt64) {
+        self.flags = flags
+        if type == .keyDown { down.insert(keycode) }
+        if type == .keyUp { down.remove(keycode) }
+        if !stopping, !waitingForRelease {
+            if keyUsage(for: keycode) == nil {
+                onUnsupported?("\(keyEventLabel(keycode)) cannot be remapped.")
+            } else if let chord = recorder.step(keycode: keycode, isDown: type != .keyUp,
+                                                flags: flags) {
+                waitingForRelease = true
+                onChord?(chord)
+            }
+        }
+        drain()
+    }
+
+    func stop() {
+        stopping = true
+        down = down.filter { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode($0)) }
+        drain()
+    }
+
+    private func drain() {
+        guard down.isEmpty, flags & KeyModifier.flagMask == 0 else { return }
+        if stopping {
+            onDrain?()
+        } else if waitingForRelease {
+            waitingForRelease = false
+            recorder = KeyRecorder()
+        }
+    }
+}
+
+let keyCallback: CGEventTapCallBack = { _, type, event, _ in
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        keyCombinationState = KeyCombinationState()
+        keyCapture?.cancel()
+        revive(keyTap)
+        return Unmanaged.passUnretained(event)
+    }
+    let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+    let flags = event.flags.rawValue
+    if keyDump {
+        let fields = (0...255).compactMap { index -> String? in
+            guard let field = CGEventField(rawValue: UInt32(index)) else { return nil }
+            let value = event.getIntegerValueField(field)
+            return value == 0 ? nil : "\(index)=\(value)"
+        }
+        print("key type=\(type.rawValue) keycode=\(code) flags=\(flags) " + fields.joined(separator: " "))
+    }
+    if let capture = keyCapture {
+        capture.consume(keycode: code, type: type, flags: flags)
+        return nil
+    }
+    guard type == .keyDown || type == .keyUp else { return Unmanaged.passUnretained(event) }
+    let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+    let rules = type == .keyDown && !isRepeat
+        ? resolveCombinationRules(keyRules, keyboardID: senderKeyboardID(event),
+                                  bundleID: keyFrontmostBundleID) : []
+    if let output = keyCombinationState.step(keycode: code, isDown: type == .keyDown,
+                                             isRepeat: isRepeat, flags: flags, rules: rules) {
+        event.setIntegerValueField(.keyboardEventKeycode, value: Int64(output.keycode))
+        event.flags = CGEventFlags(rawValue: output.flags)
+    }
+    return Unmanaged.passUnretained(event)
+}
+
+func startKeyTap() -> Bool {
+    keyTap = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap,
+                              options: .defaultTap, eventsOfInterest: keyMask,
+                              callback: keyCallback, userInfo: nil)
+    guard let port = keyTap else { return false }
+    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+    CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+    CGEvent.tapEnable(tap: port, enable: true)
+    return true
+}
+
+func stopKeyTap() {
+    if let port = keyTap {
+        CGEvent.tapEnable(tap: port, enable: false)
+        CFMachPortInvalidate(port)
+    }
+    keyTap = nil
+    keyCapture = nil
+    keyCombinationState = KeyCombinationState()
+}
+
 // Self-heal, run by refresh() whenever it engages or defers: macOS disables
 // taps under load or on wake, and the disabled-type callback only runs if
 // events still reach it. No-op while the tap was never started.

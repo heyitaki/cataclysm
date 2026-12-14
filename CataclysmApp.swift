@@ -34,6 +34,7 @@ struct CataclysmMain {
         if args.contains("--dump-scroll") {
             scrollDump = true
         }
+        if args.contains("--dump-keys") { keyDump = true }
         AppRuntime.shared.preflight()
         AppRuntime.shared.start()
         CataclysmApp.main()
@@ -78,6 +79,15 @@ final class AppState: ObservableObject {
     @Published var featuresRunning = false
     @Published var jailTapUp = false
     @Published var scrollTapUp = false
+    @Published var keyTapUp = false
+    @Published var keyWriteFailing = false
+    @Published var keyboards: [RemapKeyboard] = []
+    @Published var savedKeyMappings: [String: [UInt64: UInt64]] = [:]
+    @Published var standardFunctionKeys = false
+    @Published var functionKeyError: String?
+    @Published var keyRecording = false
+    @Published var keyRecordedTrigger: KeyChord?
+    @Published var keyRecordMessage: String?
     // The lock is holding the cursor right now, distinct from the stored
     // jailEnabled preference: the game may not be frontmost.
     @Published var jailEngaged = false
@@ -124,6 +134,7 @@ final class AppRuntime {
 
     private let lock: InstanceLock
     private var pointerAccel: PointerAccel?
+    private lazy var keyRemap = KeyRemap()
     private let hotkeyCenter = HotkeyCenter()
     private let lastWindowQuitter = LastWindowQuitter()
     private var refreshTimer: Timer?
@@ -277,6 +288,7 @@ final class AppRuntime {
         jailEnabled = settings.jailEnabled
         applyScrollConfigs()
         rebuildGamePicker()
+        updateKeyRules()
     }
 
     // Snapshot the running .regular apps into pure picker rows. Called on
@@ -333,15 +345,27 @@ final class AppRuntime {
         if settings.accelerationOff { startAcceleration() }
         state.jailTapUp = startTap()
         state.scrollTapUp = startScrollTap()
+        state.keyTapUp = startKeyTap()
+        keyFrontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        keyRules = settings.keyRules
+        keyRemap.start(rules: keyRules, bundleID: keyFrontmostBundleID)
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) {
             [weak self] _ in
             self?.retryDownTaps()
             refresh()
             revive(scrollTap)
+            revive(keyTap)
+            self?.keyRemap.refresh()
+            self?.refreshKeyboardStatus()
         }
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil, queue: .main) { _ in refresh() }
+            object: nil, queue: .main) { [weak self] notification in
+                let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                keyFrontmostBundleID = app?.bundleIdentifier
+                self?.keyRemap.update(rules: keyRules, bundleID: keyFrontmostBundleID)
+                refresh()
+            }
         refresh()
         state.featuresRunning = true
         applyLastWindowQuitter()
@@ -355,6 +379,7 @@ final class AppRuntime {
     private func retryDownTaps() {
         if !state.jailTapUp, startTap() { state.jailTapUp = true }
         if !state.scrollTapUp, startScrollTap() { state.scrollTapUp = true }
+        if !state.keyTapUp, startKeyTap() { state.keyTapUp = true }
     }
 
     private func stopFeatures() {
@@ -367,12 +392,16 @@ final class AppRuntime {
         }
         stopTap()
         stopScrollTap()
+        stopKeyTap()
+        state.keyWriteFailing = !keyRemap.restore()
+        finishKeyRecording()
         releaseJail()
         // releaseJail only re-associates from the engaged state; make the
         // release unconditional.
         CGAssociateMouseAndMouseCursorPosition(1)
         state.jailTapUp = false
         state.scrollTapUp = false
+        state.keyTapUp = false
         state.featuresRunning = false
     }
 
@@ -415,6 +444,9 @@ final class AppRuntime {
         refreshWatcherStatus()
         refreshLoginItemStatus()
         refreshAccelHealth()
+        keyRemap.synchronizeSavedMappings()
+        refreshKeyboardStatus()
+        refreshFunctionKeys()
         applyLastWindowQuitter()
     }
 
@@ -828,6 +860,72 @@ final class AppRuntime {
         applyHotkey()
     }
 
+    func beginKeyRecording(keyboardID: String, scope: String?) {
+        guard settings.enabled, state.keyTapUp, keyCapture == nil, !state.keyRecording else { return }
+        guard keyCombinationState.isEmpty else {
+            state.keyRecordMessage = "Release all keys, then try again."
+            return
+        }
+        guard keyRemap.pauseForRecording() else {
+            state.keyRecordMessage = keyRemap.healthy
+                ? "Release all mapped keys and modifiers, then try again."
+                : "Could not pause keyboard rules. Try again."
+            return
+        }
+        hotkeyCenter.unregister()
+        state.keyRecordedTrigger = nil
+        state.keyRecordMessage = nil
+        state.keyRecording = true
+        let capture = KeyCapture()
+        capture.onChord = { [weak self, weak capture] chord in
+            DispatchQueue.main.async {
+                guard let capture, keyCapture === capture, !capture.stopping else { return }
+                self?.recordKeyChord(chord, keyboardID: keyboardID, scope: scope)
+            }
+        }
+        capture.onUnsupported = { [weak self, weak capture] message in
+            DispatchQueue.main.async {
+                guard let capture, keyCapture === capture, !capture.stopping else { return }
+                self?.state.keyRecordMessage = message
+            }
+        }
+        capture.onDrain = { [weak self, weak capture] in
+            guard let capture, keyCapture === capture else { return }
+            keyCapture = nil
+            DispatchQueue.main.async { self?.finishKeyRecording() }
+        }
+        keyCapture = capture
+    }
+
+    func cancelKeyRecording() {
+        keyCapture?.cancel()
+    }
+
+    func addKeyRule(_ rule: KeyRule) {
+        settings.keyRules = settings.keyRules.filter {
+            $0.keyboardID != rule.keyboardID || $0.scope != rule.scope || $0.trigger != rule.trigger
+        } + [rule]
+        updateKeyRules()
+    }
+
+    func removeKeyRule(_ rule: KeyRule) {
+        settings.keyRules = settings.keyRules.filter { $0 != rule }
+        updateKeyRules()
+    }
+
+    func removeKeyScope(keyboardID: String, scope: String) {
+        settings.keyRules = settings.keyRules.filter {
+            $0.keyboardID != keyboardID || $0.scope != scope
+        }
+        updateKeyRules()
+    }
+
+    func setStandardFunctionKeys(_ enabled: Bool) {
+        let success = keyRemap.setFunctionKeys(enabled, settings: settings)
+        refreshFunctionKeys()
+        if !success { state.functionKeyError = "Could not apply the function key setting." }
+    }
+
     // The recorder releases the registration while capturing: an active
     // RegisterEventHotKey swallows its own chord globally, so re-recording
     // the current chord would otherwise never reach the recorder's monitor.
@@ -837,6 +935,66 @@ final class AppRuntime {
     private func applyHotkey() {
         state.hotkeyRegistrationFailed = !hotkeyCenter.apply(
             keyCode: settings.hotkeyKeyCode, modifiers: settings.hotkeyModifiers)
+    }
+
+    private func finishKeyRecording() {
+        let wasRecording = state.keyRecording
+        keyCapture = nil
+        state.keyRecording = false
+        state.keyRecordedTrigger = nil
+        state.keyRecordMessage = nil
+        if wasRecording {
+            keyRemap.resume()
+            applyHotkey()
+        }
+    }
+
+    private func recordKeyChord(_ chord: KeyChord, keyboardID: String, scope: String?) {
+        let rules = settings.keyRules
+        guard let trigger = state.keyRecordedTrigger else {
+            if let message = chord.recordingError {
+                state.keyRecordMessage = message
+                return
+            }
+            guard let translated = translateKeyTrigger(chord, rules: rules, keyboardID: keyboardID,
+                                                        scope: scope, base: keyRemap.savedMapping(keyboardID)) else {
+                state.keyRecordMessage = "Single-key mappings turn this trigger into modifiers alone or multiple keys. Choose another trigger."
+                return
+            }
+            state.keyRecordedTrigger = translated
+            state.keyRecordMessage = nil
+            return
+        }
+        let rule = KeyRule(keyboardID: keyboardID, scope: scope, trigger: trigger, output: chord,
+                           keyboardName: state.keyboards.first { $0.id == keyboardID }?.name)
+        if let message = rule.recordingError {
+            state.keyRecordMessage = message
+            return
+        }
+        addKeyRule(rule)
+        state.keyRecordMessage = "Release the keys to finish."
+        keyCapture?.stop()
+    }
+
+    private func refreshFunctionKeys() {
+        let result = keyRemap.readFunctionKeys()
+        state.standardFunctionKeys = result.enabled
+        state.functionKeyError = result.consistent ? nil
+            : "The live function key setting differs from System Settings. Toggle it to apply."
+    }
+
+    private func refreshKeyboardStatus() {
+        let keyboards = keyRemap.keyboards(rules: settings.keyRules)
+        if keyboards != state.keyboards { state.keyboards = keyboards }
+        let saved = Dictionary(uniqueKeysWithValues: keyboards.map { ($0.id, keyRemap.savedMapping($0.id)) })
+        if saved != state.savedKeyMappings { state.savedKeyMappings = saved }
+        if state.keyWriteFailing == keyRemap.healthy { state.keyWriteFailing = !keyRemap.healthy }
+    }
+
+    private func updateKeyRules() {
+        keyRules = settings.keyRules
+        keyRemap.update(rules: keyRules, bundleID: keyFrontmostBundleID)
+        refreshKeyboardStatus()
     }
 
     // MARK: - Resets
@@ -896,10 +1054,9 @@ final class AppRuntime {
         scrollHorizontalConfig = settings.horizontalScrollConfig
     }
 
-    // Menu Quit: restore the acceleration property, re-associate
-    // the cursor, exit 0. The atexit restorer runs the same two calls again,
-    // which is fine because both are idempotent.
+    // Restore input settings on every clean exit. The atexit retry is idempotent.
     func quit() -> Never {
+        keyRemap.restore()
         pointerAccel?.restore()
         CGAssociateMouseAndMouseCursorPosition(1)
         exit(0)
@@ -914,6 +1071,7 @@ final class AppRuntime {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
             src.setEventHandler { [weak self] in
+                self?.keyRemap.restore()
                 self?.pointerAccel?.restore()
                 CGAssociateMouseAndMouseCursorPosition(1)
                 exit(0)
@@ -922,6 +1080,7 @@ final class AppRuntime {
             signalSources.append(src) // a released source stops firing
         }
         atexit {
+            AppRuntime.shared.keyRemap.restore()
             AppRuntime.shared.pointerAccel?.restore()
             CGAssociateMouseAndMouseCursorPosition(1)
         }
@@ -1030,10 +1189,10 @@ struct OnboardingView: View {
             Text("Cataclysm needs Accessibility access")
                 .font(.title2).bold()
             Text("macOS requires the Accessibility permission for any app "
-                + "that repositions the cursor or reads mouse events. "
+                + "that repositions the cursor or reads mouse and keyboard events. "
                 + "Cataclysm uses it to keep the cursor inside your game's "
-                + "window, adjust scrolling and quit apps when their last "
-                + "window closes, and does nothing else with it.")
+                + "window, adjust scrolling, apply keyboard rules and quit "
+                + "apps when their last window closes.")
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Grant Access…", action: requestTrust)
@@ -1177,6 +1336,9 @@ struct PanelView: View {
     @ObservedObject var settings: Settings
     // Which page shows; every open starts on the main page.
     @State private var showingAdvanced = false
+    @State private var showingKeyboard = false
+    @State private var keyboardID = ""
+    @State private var keyScope: String?
 
     // Ungranted: both taps are down, so the jail and the scroll filter read
     // unavailable rather than on. The acceleration property needs no grant
@@ -1187,8 +1349,11 @@ struct PanelView: View {
     private var accelFailed: Bool { state.accelWriteFailing || state.accelUnresponsive }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if showingAdvanced { advancedPage } else { mainPage }
+        let rules = settings.keyRules
+        return VStack(alignment: .leading, spacing: 0) {
+            if showingKeyboard { keyboardPage(rules: rules) }
+            else if showingAdvanced { advancedPage }
+            else { mainPage(rules: rules) }
         }
         .padding(menuPanelInset)
         .frame(width: menuPanelWidth)
@@ -1196,13 +1361,20 @@ struct PanelView: View {
         .background(PanelWindowStyle())
         .onAppear {
             showingAdvanced = false
+            showingKeyboard = false
             AppRuntime.shared.panelWillAppear()
+        }
+        .onDisappear { AppRuntime.shared.cancelKeyRecording() }
+        .onChange(of: state.keyboards) { keyboards in
+            if !keyboards.contains(where: { $0.id == keyboardID }), !state.keyRecording {
+                keyboardID = defaultRemapKeyboardID(keyboards, rules: rules) ?? ""
+            }
         }
     }
 
     // MARK: Pages
 
-    private var mainPage: some View {
+    private func mainPage(rules: [KeyRule]) -> some View {
         Group {
             staticRow {
                 // No update check in the panel: the version is what a player
@@ -1263,6 +1435,13 @@ struct PanelView: View {
             MenuRow(title: "Advanced", trailingSymbol: "chevron.right") {
                 showingAdvanced = true
             }
+            MenuRow(title: "Keyboard", trailingSymbol: "chevron.right",
+                    trailingText: "\(rules.count) \(rules.count == 1 ? "rule" : "rules")") {
+                if !state.keyboards.contains(where: { $0.id == keyboardID }) {
+                    keyboardID = defaultRemapKeyboardID(state.keyboards, rules: rules) ?? ""
+                }
+                showingKeyboard = true
+            }
             menuDivider
             staticRow {
                 Toggle("Launch at login", isOn: Binding(
@@ -1314,6 +1493,318 @@ struct PanelView: View {
                 AppRuntime.shared.resetToDefaults()
             }
         }
+    }
+
+    private func keyboardPage(rules: [KeyRule]) -> some View {
+        let scoped = rules.filter { $0.keyboardID == keyboardID && $0.scope == keyScope }
+        let inherited: [KeyRule] = keyScope == nil ? [] : rules.filter { $0.keyboardID == keyboardID && $0.scope == nil }
+        let saved = visibleSystemKeyMappings(state.savedKeyMappings[keyboardID] ?? [:])
+        let overrideSources = Set(resolveHIDMappings(rules, keyboardID: keyboardID, bundleID: keyScope).map(\.src))
+        return Group {
+            MenuRow(title: "Keyboard", leadingSymbol: "chevron.left", headline: true) {
+                AppRuntime.shared.cancelKeyRecording()
+                showingKeyboard = false
+            }
+            menuDivider
+            staticRow {
+                Toggle("Use F1, F2, etc. keys as standard function keys", isOn: Binding(
+                    get: { state.standardFunctionKeys },
+                    set: { AppRuntime.shared.setStandardFunctionKeys($0) }))
+                    .toggleStyle(.checkbox)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Same switch as System Settings. Applies to every keyboard.")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.leading, menuRowInset + 22).padding(.trailing, menuRowInset)
+                .padding(.top, 3).padding(.bottom, 5)
+            errorRow(state.functionKeyError)
+            menuDivider
+            keyboardPicker
+            keyScopePicker(rules: rules)
+            menuDivider
+            // The column headers share keyRuleRow's column widths so the
+            // arrows and both key columns line up down the whole list.
+            keySectionHeader {
+                Text("When you press").frame(maxWidth: .infinity, alignment: .leading)
+                Color.clear.frame(width: keyArrowWidth, height: 1)
+                Text(keyScope.map { "\(keyAppName($0)) receives" } ?? "Apps receive")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Color.clear.frame(width: keyTrailingWidth, height: 1)
+            }
+            // ponytail: no scroll view, the panel grows with the rule count.
+            // Add one with a measured height if lists ever outgrow the screen.
+            ForEach(Array(scoped.enumerated()), id: \.offset) { _, rule in
+                keyRuleRow(rule, inherited: false)
+            }
+            if state.keyRecording {
+                keyRecorderRow
+            } else {
+                MenuRow(title: "+ Add rule", tint: .accentColor) {
+                    AppRuntime.shared.beginKeyRecording(keyboardID: keyboardID, scope: keyScope)
+                }
+                .disabled(keyboardID.isEmpty || !settings.enabled || !state.keyTapUp)
+            }
+            if !inherited.isEmpty {
+                keySectionHeader { Text("From Everywhere") }
+                ForEach(Array(inherited.enumerated()), id: \.offset) { _, rule in
+                    keyRuleRow(rule, inherited: true,
+                               overridden: scoped.contains { $0.trigger == rule.trigger })
+                }
+            }
+            if !saved.isEmpty {
+                keySectionHeader { Text("From System Settings") }
+                ForEach(saved, id: \.src) { entry in
+                    systemKeyRow(source: entry.src, destination: entry.dst,
+                                 overridden: overrideSources.contains(entry.src))
+                }
+            }
+            if let scope = keyScope {
+                menuDivider
+                MenuRow(title: "Remove \(keyAppName(scope)) rules") {
+                    AppRuntime.shared.removeKeyScope(keyboardID: keyboardID, scope: scope)
+                    keyScope = nil
+                }
+                .disabled(state.keyRecording || scoped.isEmpty)
+            }
+            errorRow(state.keyRecordMessage)
+            if state.keyWriteFailing { errorRow("Could not apply or restore keyboard rules. Try toggling Cataclysm.") }
+            if !state.keyTapUp {
+                staticRow {
+                    Text(settings.enabled ? "Keyboard capture is unavailable." : "Turn Cataclysm on to record rules.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var keyboardPicker: some View {
+        staticRow {
+            Text("Keyboard").frame(width: 72, alignment: .leading)
+            Menu {
+                Picker("Keyboard", selection: $keyboardID) {
+                    ForEach(state.keyboards) { keyboard in
+                        Text(keyboard.label).tag(keyboard.id)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                keyPickerLabel(state.keyboards.first { $0.id == keyboardID }?.label ?? "No keyboards")
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .disabled(state.keyRecording)
+        }
+    }
+
+    private func keyScopePicker(rules: [KeyRule]) -> some View {
+        let ids = Set(rules.filter { $0.keyboardID == keyboardID }.compactMap(\.scope)
+            + (keyScope.map { [$0] } ?? []))
+        let scopeRows: [GamePickerRow] = ids.map { keyAppRow($0) }
+        let scopes = scopeRows.sorted { first, second in
+            if first.name == second.name { return first.bundleID < second.bundleID }
+            return first.name < second.name
+        }
+        let addRows = state.pickerRows.filter { !ids.contains($0.bundleID) }
+        return staticRow {
+            Text("Rules for").frame(width: 72, alignment: .leading)
+            Menu {
+                Picker("Rules for", selection: Binding(
+                    get: { keyScope ?? "" }, set: { keyScope = $0.isEmpty ? nil : $0 })) {
+                    Text("Everywhere").tag("")
+                    ForEach(scopes, id: \.bundleID) { row in
+                        Label {
+                            Text(row.name)
+                        } icon: {
+                            Image(nsImage: icon(for: row))
+                        }
+                        .tag(row.bundleID)
+                    }
+                }
+                .pickerStyle(.inline)
+                Divider()
+                Text("Add rules for")
+                ForEach(addRows.filter { row in
+                    pinnedApps.contains { $0.bundleID == row.bundleID }
+                }, id: \.bundleID) { row in
+                    Button { keyScope = row.bundleID } label: { rowLabel(row) }
+                }
+                Menu("Other running apps…") {
+                    ForEach(addRows.filter { row in
+                        !pinnedApps.contains { $0.bundleID == row.bundleID }
+                    }, id: \.bundleID) { row in
+                        Button { keyScope = row.bundleID } label: { rowLabel(row) }
+                    }
+                }
+            } label: {
+                keyPickerLabel(keyScope.map(keyAppName) ?? "Everywhere", appID: keyScope)
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .disabled(state.keyRecording)
+        }
+    }
+
+    private var keyRecorderRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            staticRow {
+                if let trigger = state.keyRecordedTrigger {
+                    keyCaps(trigger, source: true)
+                } else {
+                    recordingPrompt("Press a key or combo…")
+                }
+                Image(systemName: "arrow.right").frame(width: keyArrowWidth).foregroundStyle(Color.accentColor)
+                if state.keyRecordedTrigger != nil {
+                    recordingPrompt("Press what to send…")
+                } else {
+                    Color.clear.frame(maxWidth: .infinity)
+                }
+                Color.clear.frame(width: keyTrailingWidth, height: 1)
+            }
+            Text("Step \(state.keyRecordedTrigger == nil ? 1 : 2) of 2. Every key is recorded, Esc included, and your current rules are paused while recording.")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, menuRowInset)
+                .fixedSize(horizontal: false, vertical: true)
+            MenuRow(title: "Cancel", tint: .accentColor) { AppRuntime.shared.cancelKeyRecording() }
+        }
+    }
+
+    private func keyAppName(_ id: String) -> String {
+        if let row = state.pickerRows.first(where: { $0.bundleID == id }) { return row.name }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+            return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        }
+        return id
+    }
+
+    private func keyAppRow(_ id: String) -> GamePickerRow {
+        if let row = state.pickerRows.first(where: { $0.bundleID == id }) { return row }
+        let name = keyAppName(id)
+        return GamePickerRow(bundleID: id, name: name, label: name, isRunning: false)
+    }
+
+    private func keyCaps(_ chord: KeyChord, source: Bool, overridden: Bool = false) -> some View {
+        let apple = state.keyboards.first { $0.id == keyboardID }?.isApple ?? true
+        let labels = keyLabels(chord, physicalSource: source, appleKeyboard: apple)
+        return keyCaps(labels, overridden: overridden)
+    }
+
+    private func keyCaps(_ labels: [String], overridden: Bool) -> some View {
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 3) {
+                ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
+                    if index > 0 { Text("+").font(.caption).foregroundStyle(.secondary) }
+                    Text(label).font(.system(size: 12)).strikethrough(overridden)
+                        .lineLimit(1).fixedSize()
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.08)))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.25)))
+                }
+            }
+            .fixedSize()
+        }
+        .frame(maxWidth: .infinity).frame(height: 26)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(labels.joined(separator: " + "))
+    }
+
+    private func keyPickerLabel(_ title: String, appID: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            if let appID {
+                Image(nsImage: icon(for: keyAppRow(appID))).resizable().frame(width: 16, height: 16)
+            }
+            Text(title).lineLimit(1)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, menuRowInset).frame(maxWidth: .infinity, minHeight: 24)
+        .background(RoundedRectangle(cornerRadius: menuControlCornerRadius).fill(Color.primary.opacity(0.1)))
+    }
+
+    // Every rule row and the column header use these widths, so arrows align.
+    // Overridden rows say so with the strikethrough alone: a text label in the
+    // trailing slot would widen it and shift that row's columns.
+    private let keyArrowWidth: CGFloat = 16
+    private let keyTrailingWidth: CGFloat = 22
+
+    private func keyRuleRow(_ rule: KeyRule, inherited: Bool, overridden: Bool = false) -> some View {
+        keyMappingRow(trigger: keyCaps(rule.trigger, source: true, overridden: overridden),
+                      output: keyCaps(rule.output, source: false, overridden: overridden),
+                      dimmed: inherited) {
+            if !inherited {
+                Button { AppRuntime.shared.removeKeyRule(rule) } label: {
+                    Image(systemName: "xmark").font(.system(size: 9))
+                        .frame(width: keyTrailingWidth, height: keyTrailingWidth)
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .accessibilityLabel("Remove rule").disabled(state.keyRecording)
+            }
+        }
+    }
+
+    private func systemKeyRow(source: UInt64, destination: UInt64, overridden: Bool) -> some View {
+        let apple = state.keyboards.first { $0.id == keyboardID }?.isApple ?? true
+        return keyMappingRow(
+            trigger: keyCaps(systemKeyLabels(source, physicalSource: true, appleKeyboard: apple),
+                             overridden: overridden),
+            output: keyCaps(systemKeyLabels(destination), overridden: overridden),
+            dimmed: true) {
+            // Removing a System Settings entry adds a rule mapping the key to
+            // itself in the current scope, so macOS's saved setting is never
+            // edited and deleting that rule brings the entry back.
+            if !overridden, let chord = systemKeyChord(source) {
+                Button {
+                    AppRuntime.shared.addKeyRule(KeyRule(
+                        keyboardID: keyboardID, scope: keyScope, trigger: chord, output: chord,
+                        keyboardName: state.keyboards.first { $0.id == keyboardID }?.name))
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 9))
+                        .frame(width: keyTrailingWidth, height: keyTrailingWidth)
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .accessibilityLabel("Override in this scope").disabled(state.keyRecording)
+            }
+        }
+    }
+
+    private func systemKeyChord(_ fullUsage: UInt64) -> KeyChord? {
+        guard fullUsage >> 32 == 7 else { return nil }
+        let usage = UInt32(truncatingIfNeeded: fullUsage)
+        if let modifier = KeyModifier.from(usage: usage) {
+            return KeyChord(modifiers: [modifier], key: nil)
+        }
+        return KeyChord(modifiers: [], key: usage)
+    }
+
+    private func keyMappingRow<Trigger: View, Output: View, Trailing: View>(
+        trigger: Trigger, output: Output, dimmed: Bool,
+        @ViewBuilder trailing: () -> Trailing) -> some View {
+        staticRow {
+            trigger
+            Image(systemName: "arrow.right").frame(width: keyArrowWidth).foregroundStyle(.secondary)
+            output
+            // Color.clear keeps the slot when trailing is empty: a frame on an
+            // empty view is dropped, which shifted dimmed rows' columns.
+            ZStack { Color.clear; trailing() }.frame(width: keyTrailingWidth)
+        }
+        .frame(height: 30).opacity(dimmed ? 0.5 : 1)
+    }
+
+    // One header style for the column labels and each inherited group, so
+    // every header sits the same distance above its first row.
+    private func keySectionHeader<Content: View>(
+        @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 6) { content() }
+            .font(.caption).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, menuRowInset).padding(.top, 8).padding(.bottom, 2)
+    }
+
+    private func recordingPrompt(_ text: String) -> some View {
+        Text(text).font(.system(size: 11)).foregroundStyle(Color.accentColor)
+            .lineLimit(1).minimumScaleFactor(0.75)
+            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+            .padding(.horizontal, 5)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.1)))
+            .overlay(RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [3])))
     }
 
     // MARK: Row helpers
@@ -1643,6 +2134,7 @@ struct MenuRow: View {
     let title: String
     var leadingSymbol: String? = nil
     var trailingSymbol: String? = nil
+    var trailingText: String? = nil
     var headline = false
     var tint: Color? = nil
     let action: () -> Void
@@ -1656,9 +2148,10 @@ struct MenuRow: View {
             HStack(spacing: 6) {
                 if let leadingSymbol { symbol(leadingSymbol) }
                 Text(title).font(headline ? .headline : .body)
-                if let trailingSymbol {
+                if trailingSymbol != nil || trailingText != nil {
                     Spacer()
-                    symbol(trailingSymbol)
+                    if let trailingText { Text(trailingText).foregroundStyle(.secondary) }
+                    if let trailingSymbol { symbol(trailingSymbol) }
                 }
             }
             .frame(maxWidth: .infinity, minHeight: menuRowHeight, alignment: .leading)
