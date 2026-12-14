@@ -5,7 +5,7 @@
 
 import Foundation
 
-let lastWindowQuitDelay: TimeInterval = 5
+let lastWindowQuitDelay: TimeInterval = 1
 let lastWindowLaunchGrace: TimeInterval = 10
 let lastWindowClickLimit: TimeInterval = 1
 
