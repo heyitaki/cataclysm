@@ -1,6 +1,6 @@
 # Cataclysm
 
-Cataclysm is a menu bar app that fixes the mouse for League of Legends and other games on macOS: it locks the cursor to the game window, disables pointer acceleration, and inverts scroll direction. Download at [akshath.me/cataclysm](https://akshath.me/cataclysm). Needs macOS 13 or later; runs natively on Apple silicon and Intel.
+Cataclysm is a menu bar app that fixes the mouse for League of Legends and other games on macOS: it locks the cursor to the game window, disables pointer acceleration, inverts scroll direction, and quits apps whose last window you close. Download at [akshath.me/cataclysm](https://akshath.me/cataclysm). Needs macOS 13 or later. Runs natively on Apple silicon and Intel.
 
 <img src="assets/dropdown.png" width="320" alt="Cataclysm's menu bar dropdown">
 
@@ -10,7 +10,7 @@ macOS blocks the first open because Cataclysm is not in Apple's paid developer p
 
 1. Drag Cataclysm to Applications and open it. Click **Done** on the "Not Opened" dialog.
 2. System Settings > Privacy & Security > Security > **Open Anyway**, then **Open Anyway** again and your password.
-3. Grant Accessibility when asked. Cataclysm needs it to see mouse events; nothing works until it is granted.
+3. Grant Accessibility when asked. Cataclysm needs it to see mouse events and app windows. Nothing works until it is granted.
 
 On macOS 13 and 14, steps 1 and 2 are just: right-click Cataclysm in Applications, Open, Open.
 
@@ -21,8 +21,9 @@ Everything lives in the menu bar dropdown. The cursor lock holds only while the 
 - **Cursor lock.** In windowed or borderless mode, an edge flick mid-fight slides the cursor off the game and the click lands on whatever is behind. Cataclysm places the cursor itself on every movement, clamped to the game window, so it cannot cross the edge even for a frame. In windowed mode clicks stay inside the rounded corners while the cursor still reaches them for edge panning. In borderless and the game's own fullscreen the corners are sharp so the minimap corner stays reachable. Native macOS fullscreen is left alone since the game confines the cursor there. While the lock holds, a second display is unreachable by design.
 - **Pointer acceleration.** macOS scales cursor distance by how fast you moved. Cataclysm turns that off so the same hand motion always travels the same distance. On macOS 14 and later a pointer speed slider scales the movement linearly.
 - **Scroll direction.** The wheel zooms the wrong way out of the box. Cataclysm inverts it (horizontal too, under Advanced) and can scale the speed. Trackpads are left untouched.
+- **Quitting apps.** Closing an app's last window leaves the app running on macOS. When you close the last window of the app you're using, Cataclysm waits briefly and quits it, the same as ⌘Q, so unsaved work still prompts. Closing a window of an app in the background never quits it. Menu bar apps, Finder, the game and Riot's apps are never quit. A window closed in the first seconds after launch never triggers a quit, and minimized windows or windows on other Spaces keep an app open. Turn it off under Advanced.
 
-Cataclysm only clamps and rewrites your own input. It never generates clicks, movement or any automation.
+For input, Cataclysm only clamps and rewrites your own. It never generates clicks, movement or any other input.
 
 ## Crash recovery
 

@@ -3,8 +3,8 @@
 // state, and can run headless under launchd.
 // A plain launch runs six startup steps in order: instance lock,
 // cursor re-association, install-location gate, clamped settings load, trust
-// check, and only then taps, the acceleration property, and agent
-// registration. Steps 1-3 run before any UI, so a duplicate launch or a
+// check, and only then taps, the acceleration property, window watching and
+// agent registration. Steps 1-3 run before any UI, so a duplicate launch or a
 // launch from the DMG never flashes a panel.
 
 import ServiceManagement
@@ -125,6 +125,7 @@ final class AppRuntime {
     private let lock: InstanceLock
     private var pointerAccel: PointerAccel?
     private let hotkeyCenter = HotkeyCenter()
+    private let lastWindowQuitter = LastWindowQuitter()
     private var refreshTimer: Timer?
     private var trustTimer: Timer?
     private var telemetry: Telemetry?
@@ -262,6 +263,15 @@ final class AppRuntime {
         onboarding?.show()
     }
 
+    private func applyLastWindowQuitter() {
+        guard state.featuresRunning else { return }
+        if settings.quitOnLastWindowClose {
+            lastWindowQuitter.start()
+        } else {
+            lastWindowQuitter.stop()
+        }
+    }
+
     private func applySettings() {
         gameBundle = settings.targetBundleID
         jailEnabled = settings.jailEnabled
@@ -334,6 +344,7 @@ final class AppRuntime {
             object: nil, queue: .main) { _ in refresh() }
         refresh()
         state.featuresRunning = true
+        applyLastWindowQuitter()
     }
 
     // tapCreate can refuse while AXIsProcessTrusted() is already true (the
@@ -347,6 +358,7 @@ final class AppRuntime {
     }
 
     private func stopFeatures() {
+        lastWindowQuitter.stop()
         refreshTimer?.invalidate()
         refreshTimer = nil
         if let activationObserver {
@@ -403,6 +415,7 @@ final class AppRuntime {
         refreshWatcherStatus()
         refreshLoginItemStatus()
         refreshAccelHealth()
+        applyLastWindowQuitter()
     }
 
     // Re-probe on panel open: a HID client that recovers without ever passing
@@ -800,6 +813,11 @@ final class AppRuntime {
         applyScrollConfigs()
     }
 
+    func setQuitOnLastWindowClose(_ on: Bool) {
+        settings.quitOnLastWindowClose = on
+        applyLastWindowQuitter()
+    }
+
     // MARK: - Hotkey
 
     // Persist first, then register: a chord another app owns still stores and
@@ -851,6 +869,7 @@ final class AppRuntime {
             }
             refresh()
         }
+        applyLastWindowQuitter()
     }
 
     // Boots out and deletes the legacy job, ahead of an SMAppService
@@ -1013,8 +1032,8 @@ struct OnboardingView: View {
             Text("macOS requires the Accessibility permission for any app "
                 + "that repositions the cursor or reads mouse events. "
                 + "Cataclysm uses it to keep the cursor inside your game's "
-                + "window and to adjust scrolling, and does nothing else "
-                + "with it.")
+                + "window, adjust scrolling and quit apps when their last "
+                + "window closes, and does nothing else with it.")
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Grant Access…", action: requestTrust)
@@ -1260,10 +1279,9 @@ struct PanelView: View {
         }
     }
 
-    // The Advanced page: the knobs a player has no
-    // reason to touch. Scroll knobs share the slider's disabled rule; the
-    // hotkey row and the commands stay live because they are
-    // preference writes, not tap-dependent.
+    // Scroll controls and last-window quitting need Accessibility and follow
+    // the master switch. Scroll controls also follow tap health. The hotkey
+    // row and commands stay available without Accessibility.
     private var advancedPage: some View {
         Group {
             MenuRow(title: "Advanced", leadingSymbol: "chevron.left", headline: true) {
@@ -1285,6 +1303,12 @@ struct PanelView: View {
                        value: settings.linesPerNotch, range: 1...1000,
                        set: { AppRuntime.shared.setLinesPerNotch($0) })
                 .disabled(!state.trusted || scrollFailed || !settings.enabled)
+            menuDivider
+            featureToggle("Quit apps when their last window closes",
+                          isOn: settings.quitOnLastWindowClose,
+                          failed: false,
+                          held: false,
+                          set: { AppRuntime.shared.setQuitOnLastWindowClose($0) })
             menuDivider
             MenuRow(title: "Reset to defaults") {
                 AppRuntime.shared.resetToDefaults()

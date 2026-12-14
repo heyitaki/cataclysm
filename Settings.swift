@@ -35,6 +35,7 @@ final class Settings: ObservableObject {
         static let flattenNotches = "scroll.flatten"
         static let linesPerNotch = "scroll.linesPerNotch"
         static let mulThousandths = "scroll.mulThousandths"
+        static let quitOnLastWindowClose = "apps.quitOnLastWindowClose"
         static let hotkeyKeyCode = "hotkey.keyCode"
         static let hotkeyModifiers = "hotkey.modifiers"
         static let launchAtLogin = "app.launchAtLogin"
@@ -60,7 +61,7 @@ final class Settings: ObservableObject {
             enabled, jailEnabled, targetBundleID, targetDisplayName,
             accelerationOff, pointerSpeedThousandths,
             invertVertical, invertHorizontal, flattenNotches,
-            linesPerNotch, mulThousandths,
+            linesPerNotch, mulThousandths, quitOnLastWindowClose,
             hotkeyKeyCode, hotkeyModifiers, launchAtLogin, telemetryEnabled,
         ]
     }
@@ -141,8 +142,8 @@ final class Settings: ObservableObject {
 
     // MARK: - Preferences
 
-    // The master switch: off stops every feature (jail, scroll filter,
-    // acceleration) while the app keeps running and keeps its settings.
+    // The master switch: off stops every feature while the app keeps running
+    // and keeps its settings.
     var enabled: Bool {
         get { bool(Key.enabled, or: true) }
         set { store(newValue, forKey: Key.enabled) }
@@ -202,6 +203,11 @@ final class Settings: ObservableObject {
     var mulThousandths: Int {
         get { clampedMulThousandths(int(Key.mulThousandths, or: Default.mulThousandths)) }
         set { store(clampedMulThousandths(newValue), forKey: Key.mulThousandths) }
+    }
+
+    var quitOnLastWindowClose: Bool {
+        get { bool(Key.quitOnLastWindowClose, or: true) }
+        set { store(newValue, forKey: Key.quitOnLastWindowClose) }
     }
 
     // The chord validates as a pair (Hotkey.swift's isValidStoredHotkey): a

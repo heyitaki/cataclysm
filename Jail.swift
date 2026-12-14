@@ -8,14 +8,15 @@ import Cocoa
 // Private SkyLight calls for a window's real corner radii (what JankyBorders
 // uses). Resolved at runtime: before macOS 26 they do not exist, and a later
 // release may drop them, so a missing symbol means the fallback radius.
-private let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
-private let slsMainConnectionID = skyLight.flatMap { dlsym($0, "SLSMainConnectionID") }
+// LastWindowQuitter.swift also uses the window query symbols, so they are not private.
+let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+let slsMainConnectionID = skyLight.flatMap { dlsym($0, "SLSMainConnectionID") }
     .map { unsafeBitCast($0, to: (@convention(c) () -> Int32).self) }
-private let slsWindowQueryWindows = skyLight.flatMap { dlsym($0, "SLSWindowQueryWindows") }
+let slsWindowQueryWindows = skyLight.flatMap { dlsym($0, "SLSWindowQueryWindows") }
     .map { unsafeBitCast($0, to: (@convention(c) (Int32, CFArray, UInt32) -> Unmanaged<CFTypeRef>?).self) }
-private let slsWindowQueryResultCopyWindows = skyLight.flatMap { dlsym($0, "SLSWindowQueryResultCopyWindows") }
+let slsWindowQueryResultCopyWindows = skyLight.flatMap { dlsym($0, "SLSWindowQueryResultCopyWindows") }
     .map { unsafeBitCast($0, to: (@convention(c) (CFTypeRef) -> Unmanaged<CFTypeRef>?).self) }
-private let slsWindowIteratorAdvance = skyLight.flatMap { dlsym($0, "SLSWindowIteratorAdvance") }
+let slsWindowIteratorAdvance = skyLight.flatMap { dlsym($0, "SLSWindowIteratorAdvance") }
     .map { unsafeBitCast($0, to: (@convention(c) (CFTypeRef) -> Bool).self) }
 private let slsWindowIteratorGetCornerRadii = skyLight.flatMap { dlsym($0, "SLSWindowIteratorGetCornerRadii") }
     .map { unsafeBitCast($0, to: (@convention(c) (CFTypeRef) -> Unmanaged<CFArray>?).self) }
