@@ -1,6 +1,7 @@
 // Last-window observation uses a dedicated run loop to protect the mouse
-// taps from unresponsive apps. Only a close-button press on the destroyed
-// window or Command-W in the frontmost app can start a quit check.
+// taps from unresponsive apps. A close-button press on the destroyed window
+// or Command-W in the frontmost app can start a quit check. An app hiding
+// right after a close action also starts a check.
 // Stale close callbacks are ignored and Space rescans are coalesced. The quit
 // decision retries the window-server veto while the closed window fades,
 // with a generation check to discard results from before a stop or restart.
@@ -9,11 +10,17 @@ import AppKit
 import ApplicationServices
 import os
 
-// The key tap writes on main while close notifications read on the AX thread.
-private let closeShortcutPress = OSAllocatedUnfairLock<CFAbsoluteTime>(initialState: 0)
+// The key tap writes on main while clicks and close callbacks use the AX thread.
+private let lastManualClose = OSAllocatedUnfairLock<ManualClose<AXUIElement>?>(uncheckedState: nil)
 
-func noteCloseShortcut() {
-    closeShortcutPress.withLock { $0 = CFAbsoluteTimeGetCurrent() }
+func noteKeyDown(closesWindow: Bool) {
+    precondition(Thread.isMainThread)
+    let app = closesWindow ? NSWorkspace.shared.frontmostApplication : nil
+    lastManualClose.withLockUnchecked { close in
+        close = app.map {
+            ManualClose(pid: $0.processIdentifier, window: nil, time: CFAbsoluteTimeGetCurrent())
+        }
+    }
 }
 
 // Jail's process-wide timeout is tuned for the tap thread. Window reads need
@@ -73,7 +80,6 @@ final class LastWindowQuitter {
     private var apps: [pid_t: WatchedApp] = [:]
     private var clickTap: CFMachPort?
     private var clickTapSource: CFRunLoopSource?
-    private var closeButtonPress: (window: AXUIElement, time: CFAbsoluteTime)?
     private lazy var systemWideElement: AXUIElement = {
         let element = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(element, lastWindowAXTimeout)
@@ -114,6 +120,7 @@ final class LastWindowQuitter {
         for name in [NSWorkspace.didLaunchApplicationNotification,
                      NSWorkspace.didTerminateApplicationNotification,
                      NSWorkspace.didActivateApplicationNotification,
+                     NSWorkspace.didHideApplicationNotification,
                      NSWorkspace.activeSpaceDidChangeNotification] {
             workspaceObservers.append(center.addObserver(
                 forName: name, object: nil, queue: .main) { [weak self] notification in
@@ -129,6 +136,12 @@ final class LastWindowQuitter {
                             if self.apps[app.processIdentifier]?.app == app {
                                 self.unwatch(app.processIdentifier)
                             }
+                        } else if name == NSWorkspace.didHideApplicationNotification {
+                            let pid = app.processIdentifier
+                            guard let watched = self.apps[pid], watched.app == app,
+                                  watched.observer != nil, watched.windows.values.contains(true),
+                                  self.take(pid, closedWindow: nil) else { return }
+                            self.scheduleCheck(watched, closeHidApp: true)
                         } else {
                             self.watch(app, generation: generation)
                         }
@@ -159,7 +172,7 @@ final class LastWindowQuitter {
         }
     }
 
-    private func check(_ watched: WatchedApp, closedAt: CFAbsoluteTime) {
+    private func check(_ watched: WatchedApp, closedAt: CFAbsoluteTime, closeHidApp: Bool) {
         guard apps[watched.app.processIdentifier] === watched else { return }
         watched.pendingCheck = nil
         let windows = rescan(watched)
@@ -173,8 +186,10 @@ final class LastWindowQuitter {
             guard let self, self.generation == generation else { return }
             let facts = LastWindowFacts(
                 bundleID: app.bundleIdentifier,
-                isRegular: app.activationPolicy == .regular,
+                isAccessory: app.activationPolicy == .accessory,
                 isTerminated: app.isTerminated,
+                isHidden: app.isHidden,
+                closeHidApp: closeHidApp,
                 visibleWindowCount: visibleWindowCount,
                 trackedWindowCount: trackedWindowCount,
                 serverWindowCount: nil,
@@ -221,23 +236,8 @@ final class LastWindowQuitter {
         } else if notification as String == kAXUIElementDestroyedNotification {
             guard let wasStandard = watched.windows.removeValue(forKey: element) else { return }
             guard CFAbsoluteTimeGetCurrent() - lastIdleWake < lastWindowCallbackLagLimit else { return }
-            let closedAt = CFAbsoluteTimeGetCurrent()
-            let wasActive = watched.app.isActive
-            let secondsSinceCloseButtonPress = closeButtonPress.flatMap { press in
-                press.window == element ? closedAt - press.time : nil
-            }
-            let shortcutTime = closeShortcutPress.withLock { $0 }
-            let secondsSinceCloseShortcut = shortcutTime == 0 ? nil : closedAt - shortcutTime
-            guard closeCanTriggerQuit(closedWindowWasStandard: wasStandard,
-                                      wasActiveAtClose: wasActive,
-                                      secondsSinceCloseButtonPress: secondsSinceCloseButtonPress,
-                                      secondsSinceCloseShortcut: secondsSinceCloseShortcut) else { return }
-            watched.pendingCheck?.invalidate()
-            watched.pendingCheck = Timer.scheduledTimer(withTimeInterval: lastWindowQuitDelay, repeats: false) {
-                [weak self, weak watched] _ in
-                guard let self, let watched else { return }
-                self.check(watched, closedAt: closedAt)
-            }
+            guard wasStandard, take(pid, closedWindow: element) else { return }
+            scheduleCheck(watched, closeHidApp: false)
         }
     }
 
@@ -298,6 +298,16 @@ final class LastWindowQuitter {
             track(window, in: watched)
         }
         return windows
+    }
+
+    private func scheduleCheck(_ watched: WatchedApp, closeHidApp: Bool) {
+        let closedAt = CFAbsoluteTimeGetCurrent()
+        watched.pendingCheck?.invalidate()
+        watched.pendingCheck = Timer.scheduledTimer(withTimeInterval: lastWindowQuitDelay, repeats: false) {
+            [weak self, weak watched] _ in
+            guard let self, let watched else { return }
+            self.check(watched, closedAt: closedAt, closeHidApp: closeHidApp)
+        }
     }
 
     private func scheduleRegistrationRetry(_ watched: WatchedApp) {
@@ -391,7 +401,9 @@ final class LastWindowQuitter {
                           case .success(let window?) = axElement(hit, kAXWindowAttribute) else {
                         return Unmanaged.passUnretained(event)
                     }
-                    quitter.closeButtonPress = (window, time)
+                    lastManualClose.withLockUnchecked {
+                        $0 = ManualClose(pid: pid, window: window, time: time)
+                    }
                 }
                 return Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
@@ -411,7 +423,15 @@ final class LastWindowQuitter {
         }
         clickTap = nil
         clickTapSource = nil
-        closeButtonPress = nil
+    }
+
+    private func take(_ pid: pid_t, closedWindow: AXUIElement?) -> Bool {
+        lastManualClose.withLockUnchecked { close in
+            guard manualClose(close, appliesTo: pid, closedWindow: closedWindow,
+                              now: CFAbsoluteTimeGetCurrent()) else { return false }
+            close = nil
+            return true
+        }
     }
 
     private func track(_ window: AXUIElement, in watched: WatchedApp) {

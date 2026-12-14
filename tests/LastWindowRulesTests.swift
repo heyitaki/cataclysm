@@ -1,5 +1,5 @@
 // Harness for the quit-on-last-window rules (LastWindowRules.swift): which
-// window closes the user made by hand, which clicks are worth checking for a
+// window closes and hides the user caused by hand, which clicks are worth checking for a
 // close button, which apps are never quit, which bundles declare a menu bar
 // app, and the final decision once the check has counted the app's remaining
 // windows.
@@ -25,8 +25,10 @@ let gameID = "com.riotgames.LeagueofLegends.GameClient"
 // Every condition for a quit holds; each test breaks exactly one.
 let quittable = LastWindowFacts(
     bundleID: "com.apple.TextEdit",
-    isRegular: true,
+    isAccessory: false,
     isTerminated: false,
+    isHidden: false,
+    closeHidApp: false,
     visibleWindowCount: 0,
     trackedWindowCount: 0,
     serverWindowCount: 0,
@@ -54,24 +56,31 @@ struct LastWindowRulesTests {
     }
 
     static func triggerTests() {
-        func trigger(standard: Bool = true, active: Bool = false,
-                     press: TimeInterval? = nil, shortcut: TimeInterval? = nil) -> Bool {
-            closeCanTriggerQuit(closedWindowWasStandard: standard, wasActiveAtClose: active,
-                                secondsSinceCloseButtonPress: press,
-                                secondsSinceCloseShortcut: shortcut)
+        let app: pid_t = 10
+        func press(_ window: Int, age: CFAbsoluteTime = 0.2, pid: pid_t = app) -> ManualClose<Int> {
+            ManualClose(pid: pid, window: window, time: 100 - age)
         }
-        check(trigger(press: 0.2), "trigger: the user clicked this window's close button, even behind another app")
-        check(trigger(active: true, shortcut: 0.05), "trigger: Command-W in the frontmost app")
-        check(!trigger(shortcut: 0.05), "trigger: Command-W went to another app")
-        check(!trigger(active: true),
-              "trigger: the frontmost app closed its own window, such as a sign-in window giving way to the main one")
-        check(!trigger(), "trigger: a background app closed its own window")
-        check(!trigger(press: lastWindowManualCloseLimit + 0.5), "trigger: an older close button press does not count")
-        check(!trigger(active: true, shortcut: lastWindowManualCloseLimit + 0.5),
+        func shortcut(age: CFAbsoluteTime = 0.05, pid: pid_t = app) -> ManualClose<Int> {
+            ManualClose(pid: pid, window: nil, time: 100 - age)
+        }
+        func applies(_ close: ManualClose<Int>?, closed window: Int?, pid: pid_t = app) -> Bool {
+            manualClose(close, appliesTo: pid, closedWindow: window, now: 100)
+        }
+        check(applies(press(7), closed: 7), "trigger: the user clicked this window's close button, even behind another app")
+        check(!applies(press(7), closed: 8), "trigger: a close button press on another window of the app")
+        check(applies(shortcut(), closed: 8), "trigger: Command-W in the frontmost app")
+        check(!applies(shortcut(pid: 11), closed: 8), "trigger: Command-W went to another app")
+        check(!applies(press(7, pid: 11), closed: 7), "trigger: a close button press in another app")
+        check(!applies(nil, closed: 8),
+              "trigger: an app closed its own window, such as a sign-in window giving way to the main one")
+        check(!applies(press(7, age: lastWindowManualCloseLimit + 0.5), closed: 7),
+              "trigger: an older close button press does not count")
+        check(!applies(shortcut(age: lastWindowManualCloseLimit + 0.5), closed: 8),
               "trigger: an older Command-W does not count")
-        check(!trigger(standard: false, press: 0.2), "trigger: closing a palette or dialog never starts a check")
-        check(!trigger(standard: false, active: true, shortcut: 0.05),
-              "trigger: Command-W on a palette or dialog never starts a check")
+        check(applies(press(7), closed: nil), "trigger: the app hid itself when its close button was clicked")
+        check(applies(shortcut(), closed: nil), "trigger: the app hid itself on Command-W")
+        check(!applies(press(7, pid: 11), closed: nil), "trigger: an app hid after a close in another app")
+        check(!applies(nil, closed: nil), "trigger: an app hid with no close, such as Command-H")
     }
 
     // Close buttons measured in real windows sit within the first few dozen
@@ -126,8 +135,17 @@ struct LastWindowRulesTests {
         check(decide(quittable), "decide: every condition holds")
 
         var f = quittable
-        f.isRegular = false
-        check(!decide(f), "decide: menu bar or background app")
+        f.isAccessory = true
+        check(!decide(f), "decide: menu bar app")
+
+        f = quittable
+        f.isHidden = true
+        check(decide(f), "decide: an app that went background-only after its last window closed")
+
+        f = quittable
+        f.isHidden = true
+        f.visibleWindowCount = 1
+        check(!decide(f), "decide: an app that hid itself with another window still open")
 
         f = quittable
         f.isTerminated = true
@@ -160,6 +178,45 @@ struct LastWindowRulesTests {
         f = quittable
         f.bundleID = "com.apple.finder"
         check(!decide(f), "decide: exempt app")
+
+        // The close hid the app, so the closed window is still listed.
+        let hidden = LastWindowFacts(
+            bundleID: "com.hnc.Discord",
+            isAccessory: false,
+            isTerminated: false,
+            isHidden: true,
+            closeHidApp: true,
+            visibleWindowCount: 1,
+            trackedWindowCount: 1,
+            serverWindowCount: 0,
+            wasEverAccessory: false)
+        check(decide(hidden), "decide: the app hid its only window instead of closing it")
+
+        f = hidden
+        f.visibleWindowCount = 0
+        f.trackedWindowCount = 0
+        check(decide(f), "decide: the app hid itself and its window is no longer listed")
+
+        f = hidden
+        f.isHidden = false
+        check(!decide(f), "decide: the app was shown again before the check")
+
+        f = hidden
+        f.visibleWindowCount = 2
+        f.trackedWindowCount = 2
+        check(!decide(f), "decide: the app hid itself with a second window open")
+
+        f = hidden
+        f.visibleWindowCount = nil
+        check(!decide(f), "decide: the hidden app's window read failed")
+
+        f = hidden
+        f.trackedWindowCount = 2
+        check(!decide(f), "decide: the hidden app has a window on another Space")
+
+        f = hidden
+        f.serverWindowCount = 1
+        check(!decide(f), "decide: the window server still shows a window of the hidden app")
 
         f = quittable
         f.bundleID = "com.example.Game"

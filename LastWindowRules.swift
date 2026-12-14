@@ -1,7 +1,7 @@
 // Last-window quit rules, separate from Accessibility and AppKit so the
 // decision can be tested without observing or quitting real applications.
-// Only a standard window closed with its close button or Command-W in the
-// frontmost app starts a check. An unknown count keeps the app running.
+// A standard window closing or an app hiding after a close-button press or
+// Command-W starts a check. An unknown count keeps the app running.
 
 import CoreGraphics
 import Foundation
@@ -12,13 +12,18 @@ let lastWindowServerSettleTime: TimeInterval = 1
 let lastWindowServerRetryInterval: TimeInterval = 0.1
 let lastWindowButtonAreaSize: CGFloat = 60
 
-func closeCanTriggerQuit(closedWindowWasStandard: Bool, wasActiveAtClose: Bool,
-                         secondsSinceCloseButtonPress: TimeInterval?,
-                         secondsSinceCloseShortcut: TimeInterval?) -> Bool {
-    closedWindowWasStandard
-        && ((secondsSinceCloseButtonPress.map { $0 < lastWindowManualCloseLimit } ?? false)
-            || (wasActiveAtClose
-                && (secondsSinceCloseShortcut.map { $0 < lastWindowManualCloseLimit } ?? false)))
+struct ManualClose<Window: Equatable> {
+    var pid: pid_t
+    var window: Window?  // The pressed close button's window, nil for Command-W.
+    var time: CFAbsoluteTime
+}
+
+func manualClose<Window>(_ close: ManualClose<Window>?, appliesTo pid: pid_t,
+                         closedWindow: Window?, now: CFAbsoluteTime) -> Bool {
+    guard let close, close.pid == pid,
+          now - close.time < lastWindowManualCloseLimit else { return false }
+    if let window = close.window, let closedWindow { return window == closedWindow }
+    return true
 }
 
 func isInWindowButtonArea(_ point: CGPoint, windowBounds: CGRect) -> Bool {
@@ -56,8 +61,10 @@ func isServerWindowReal(tags: UInt64, attributes: UInt32, parentID: UInt32) -> B
 
 struct LastWindowFacts {
     var bundleID: String?
-    var isRegular: Bool
+    var isAccessory: Bool
     var isTerminated: Bool
+    var isHidden: Bool
+    var closeHidApp: Bool
     var visibleWindowCount: Int?
     var trackedWindowCount: Int
     var serverWindowCount: Int?
@@ -66,12 +73,14 @@ struct LastWindowFacts {
 
 func shouldQuitAfterWindowClose(_ facts: LastWindowFacts, gameBundleID: String,
                                ownBundleID: String) -> Bool {
-    facts.isRegular
-        && !facts.isTerminated
-        && !facts.wasEverAccessory
-        && !isExemptFromLastWindowQuit(bundleID: facts.bundleID,
-                                      gameBundleID: gameBundleID, ownBundleID: ownBundleID)
-        && facts.visibleWindowCount == 0
-        && facts.trackedWindowCount == 0
-        && facts.serverWindowCount == 0
+    guard !facts.isAccessory, !facts.isTerminated, !facts.wasEverAccessory,
+          !isExemptFromLastWindowQuit(bundleID: facts.bundleID,
+                                     gameBundleID: gameBundleID, ownBundleID: ownBundleID),
+          facts.serverWindowCount == 0 else { return false }
+    if facts.closeHidApp {
+        return facts.isHidden
+            && (facts.visibleWindowCount.map { $0 <= 1 } ?? false)
+            && facts.trackedWindowCount <= 1
+    }
+    return facts.visibleWindowCount == 0 && facts.trackedWindowCount == 0
 }

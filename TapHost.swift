@@ -365,11 +365,11 @@ let keyCallback: CGEventTapCallBack = { _, type, event, _ in
     }
 
     // Observe the delivered shortcut so remapped keys count as the app sees them.
+    // Any other key cancels a pending close.
     let wKeycode: Int64 = 13
-    if type == .keyDown, !isRepeat,
-       event.getIntegerValueField(.keyboardEventKeycode) == wKeycode,
-       event.flags.contains(.maskCommand) {
-        noteCloseShortcut()
+    if type == .keyDown, !isRepeat {
+        noteKeyDown(closesWindow: event.getIntegerValueField(.keyboardEventKeycode) == wKeycode
+            && event.flags.contains(.maskCommand))
     }
     return Unmanaged.passUnretained(event)
 }
