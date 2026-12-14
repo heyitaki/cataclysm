@@ -1,20 +1,27 @@
 // Last-window observation uses a dedicated run loop to protect the mouse
-// taps from unresponsive apps. A listen-only click tap on that run loop
-// records which app the user last clicked, so a close-button click on a
-// background window counts as the user's close without delaying the click.
+// taps from unresponsive apps. Only a close-button press on the destroyed
+// window or Command-W in the frontmost app can start a quit check.
 // Stale close callbacks are ignored and Space rescans are coalesced. The quit
-// decision and window-server veto run on main, with a generation check to
-// discard results from before a stop or restart.
+// decision retries the window-server veto while the closed window fades,
+// with a generation check to discard results from before a stop or restart.
 
 import AppKit
 import ApplicationServices
+import os
+
+// The key tap writes on main while close notifications read on the AX thread.
+private let closeShortcutPress = OSAllocatedUnfairLock<CFAbsoluteTime>(initialState: 0)
+
+func noteCloseShortcut() {
+    closeShortcutPress.withLock { $0 = CFAbsoluteTimeGetCurrent() }
+}
 
 // Jail's process-wide timeout is tuned for the tap thread. Window reads need
 // more time for busy apps, while a ceiling bounds how long a hung app stalls
 // this thread.
 private let lastWindowAXTimeout: Float = 1
 
-// After the thread stays busy, activation and launch age may describe a
+// After the thread stays busy, activation and input times may describe a
 // later state than the close. Those callbacks must never start a check.
 private let lastWindowCallbackLagLimit: CFAbsoluteTime = 0.25
 
@@ -66,7 +73,12 @@ final class LastWindowQuitter {
     private var apps: [pid_t: WatchedApp] = [:]
     private var clickTap: CFMachPort?
     private var clickTapSource: CFRunLoopSource?
-    private var lastClick: (pid: pid_t, time: CFAbsoluteTime)?
+    private var closeButtonPress: (window: AXUIElement, time: CFAbsoluteTime)?
+    private lazy var systemWideElement: AXUIElement = {
+        let element = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(element, lastWindowAXTimeout)
+        return element
+    }()
     private var menuBarApps: Set<NSRunningApplication> = []
     private var lastIdleWake: CFAbsoluteTime = 0
     private var spaceRescanQueued = false
@@ -75,7 +87,6 @@ final class LastWindowQuitter {
         let app: NSRunningApplication
         let element: AXUIElement
         let generation: Int
-        let firstSeen = Date()
         var observer: AXObserver?
         var windows: [AXUIElement: Bool] = [:]
         var unregisteredWindows: Set<AXUIElement> = []
@@ -148,7 +159,7 @@ final class LastWindowQuitter {
         }
     }
 
-    private func check(_ watched: WatchedApp, secondsSinceLaunchAtClose: TimeInterval) {
+    private func check(_ watched: WatchedApp, closedAt: CFAbsoluteTime) {
         guard apps[watched.app.processIdentifier] === watched else { return }
         watched.pendingCheck = nil
         let windows = rescan(watched)
@@ -166,13 +177,28 @@ final class LastWindowQuitter {
                 isTerminated: app.isTerminated,
                 visibleWindowCount: visibleWindowCount,
                 trackedWindowCount: trackedWindowCount,
-                serverWindowCount: serverWindowCount(pid: app.processIdentifier),
-                wasEverAccessory: wasEverAccessory,
-                secondsSinceLaunchAtClose: secondsSinceLaunchAtClose)
-            if shouldQuitAfterWindowClose(facts, gameBundleID: gameBundle,
-                                          ownBundleID: cataclysmBundleID) {
-                app.terminate()
-            }
+                serverWindowCount: nil,
+                wasEverAccessory: wasEverAccessory)
+            self.checkServerWindows(app, facts: facts, closedAt: closedAt, generation: generation)
+        }
+    }
+
+    private func checkServerWindows(_ app: NSRunningApplication, facts: LastWindowFacts,
+                                    closedAt: CFAbsoluteTime, generation: Int) {
+        guard self.generation == generation else { return }
+        var facts = facts
+        facts.serverWindowCount = serverWindowCount(pid: app.processIdentifier)
+        if shouldQuitAfterWindowClose(facts, gameBundleID: gameBundle,
+                                      ownBundleID: cataclysmBundleID) {
+            app.terminate()
+            return
+        }
+        facts.serverWindowCount = 0
+        guard shouldQuitAfterWindowClose(facts, gameBundleID: gameBundle,
+                                         ownBundleID: cataclysmBundleID),
+              CFAbsoluteTimeGetCurrent() - closedAt < lastWindowServerSettleTime else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + lastWindowServerRetryInterval) { [weak self] in
+            self?.checkServerWindows(app, facts: facts, closedAt: closedAt, generation: generation)
         }
     }
 
@@ -195,22 +221,22 @@ final class LastWindowQuitter {
         } else if notification as String == kAXUIElementDestroyedNotification {
             guard let wasStandard = watched.windows.removeValue(forKey: element) else { return }
             guard CFAbsoluteTimeGetCurrent() - lastIdleWake < lastWindowCallbackLagLimit else { return }
+            let closedAt = CFAbsoluteTimeGetCurrent()
             let wasActive = watched.app.isActive
-            let secondsSinceClickOnApp = lastClick.flatMap { click in
-                click.pid == pid ? CFAbsoluteTimeGetCurrent() - click.time : nil
+            let secondsSinceCloseButtonPress = closeButtonPress.flatMap { press in
+                press.window == element ? closedAt - press.time : nil
             }
-
-            // Apps not launched through LaunchServices have no launch date,
-            // so the grace counts from when watching began.
-            let secondsSinceLaunchAtClose = Date().timeIntervalSince(watched.app.launchDate ?? watched.firstSeen)
+            let shortcutTime = closeShortcutPress.withLock { $0 }
+            let secondsSinceCloseShortcut = shortcutTime == 0 ? nil : closedAt - shortcutTime
             guard closeCanTriggerQuit(closedWindowWasStandard: wasStandard,
                                       wasActiveAtClose: wasActive,
-                                      secondsSinceClickOnApp: secondsSinceClickOnApp) else { return }
+                                      secondsSinceCloseButtonPress: secondsSinceCloseButtonPress,
+                                      secondsSinceCloseShortcut: secondsSinceCloseShortcut) else { return }
             watched.pendingCheck?.invalidate()
             watched.pendingCheck = Timer.scheduledTimer(withTimeInterval: lastWindowQuitDelay, repeats: false) {
                 [weak self, weak watched] _ in
                 guard let self, let watched else { return }
-                self.check(watched, secondsSinceLaunchAtClose: secondsSinceLaunchAtClose)
+                self.check(watched, closedAt: closedAt)
             }
         }
     }
@@ -327,15 +353,45 @@ final class LastWindowQuitter {
     private func startClickTap() {
         guard let tap = CGEvent.tapCreate(
             tap: .cgAnnotatedSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
-            eventsOfInterest: 1 << CGEventType.leftMouseUp.rawValue,
+            eventsOfInterest: 1 << CGEventType.leftMouseDown.rawValue,
             callback: { _, type, event, userInfo in
                 guard let userInfo else { return Unmanaged.passUnretained(event) }
                 let quitter = Unmanaged<LastWindowQuitter>.fromOpaque(userInfo).takeUnretainedValue()
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     if let tap = quitter.clickTap { CGEvent.tapEnable(tap: tap, enable: true) }
-                } else if type == .leftMouseUp {
-                    quitter.lastClick = (pid_t(event.getIntegerValueField(.eventTargetUnixProcessID)),
-                                         CFAbsoluteTimeGetCurrent())
+                } else if type == .leftMouseDown {
+                    let time = CFAbsoluteTimeGetCurrent()
+                    let pid = pid_t(event.getIntegerValueField(.eventTargetUnixProcessID))
+                    guard let watched = quitter.apps[pid], watched.observer != nil,
+                          !quitter.menuBarApps.contains(watched.app) else {
+                        return Unmanaged.passUnretained(event)
+                    }
+                    let windowID = event.getIntegerValueField(.mouseEventWindowUnderMousePointer)
+
+                    // This API takes raw window IDs, so the array must not retain them as objects.
+                    var windowPointer = UnsafeRawPointer(bitPattern: Int(windowID))
+                    guard let windowIDs = CFArrayCreate(kCFAllocatorDefault, &windowPointer, 1, nil),
+                          let windows = CGWindowListCreateDescriptionFromArray(windowIDs)
+                              as? [[String: Any]],
+                          let bounds = windows.first?[kCGWindowBounds as String] as? [String: Any],
+                          let windowBounds = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                          isInWindowButtonArea(event.location, windowBounds: windowBounds) else {
+                        return Unmanaged.passUnretained(event)
+                    }
+
+                    // Listen-only keeps the hit test from delaying the click. The area check
+                    // spares ordinary clicks, games included, any AX calls. Test on mouse down
+                    // because the window is gone after mouse up.
+                    var hit: AXUIElement?
+                    var hitPID: pid_t = 0
+                    guard AXUIElementCopyElementAtPosition(quitter.systemWideElement,
+                              Float(event.location.x), Float(event.location.y), &hit) == .success,
+                          let hit, AXUIElementGetPid(hit, &hitPID) == .success, hitPID == pid,
+                          case .success(kAXCloseButtonSubrole) = axString(hit, kAXSubroleAttribute),
+                          case .success(let window?) = axElement(hit, kAXWindowAttribute) else {
+                        return Unmanaged.passUnretained(event)
+                    }
+                    quitter.closeButtonPress = (window, time)
                 }
                 return Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
@@ -355,7 +411,7 @@ final class LastWindowQuitter {
         }
         clickTap = nil
         clickTapSource = nil
-        lastClick = nil
+        closeButtonPress = nil
     }
 
     private func track(_ window: AXUIElement, in watched: WatchedApp) {

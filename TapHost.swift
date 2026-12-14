@@ -363,6 +363,14 @@ let keyCallback: CGEventTapCallBack = { _, type, event, _ in
         event.setIntegerValueField(.keyboardEventKeycode, value: Int64(output.keycode))
         event.flags = CGEventFlags(rawValue: output.flags)
     }
+
+    // Observe the delivered shortcut so remapped keys count as the app sees them.
+    let wKeycode: Int64 = 13
+    if type == .keyDown, !isRepeat,
+       event.getIntegerValueField(.keyboardEventKeycode) == wKeycode,
+       event.flags.contains(.maskCommand) {
+        noteCloseShortcut()
+    }
     return Unmanaged.passUnretained(event)
 }
 

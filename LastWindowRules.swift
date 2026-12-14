@@ -1,18 +1,29 @@
 // Last-window quit rules, separate from Accessibility and AppKit so the
 // decision can be tested without observing or quitting real applications.
-// A standard-window close in the frontmost app or one the user clicked can
-// start a check. An unknown count keeps the app running.
+// Only a standard window closed with its close button or Command-W in the
+// frontmost app starts a check. An unknown count keeps the app running.
 
+import CoreGraphics
 import Foundation
 
-let lastWindowQuitDelay: TimeInterval = 1
-let lastWindowLaunchGrace: TimeInterval = 10
-let lastWindowClickLimit: TimeInterval = 1
+let lastWindowQuitDelay: TimeInterval = 0.3
+let lastWindowManualCloseLimit: TimeInterval = 2
+let lastWindowServerSettleTime: TimeInterval = 1
+let lastWindowServerRetryInterval: TimeInterval = 0.1
+let lastWindowButtonAreaSize: CGFloat = 60
 
 func closeCanTriggerQuit(closedWindowWasStandard: Bool, wasActiveAtClose: Bool,
-                         secondsSinceClickOnApp: TimeInterval?) -> Bool {
+                         secondsSinceCloseButtonPress: TimeInterval?,
+                         secondsSinceCloseShortcut: TimeInterval?) -> Bool {
     closedWindowWasStandard
-        && (wasActiveAtClose || secondsSinceClickOnApp.map { $0 < lastWindowClickLimit } ?? false)
+        && ((secondsSinceCloseButtonPress.map { $0 < lastWindowManualCloseLimit } ?? false)
+            || (wasActiveAtClose
+                && (secondsSinceCloseShortcut.map { $0 < lastWindowManualCloseLimit } ?? false)))
+}
+
+func isInWindowButtonArea(_ point: CGPoint, windowBounds: CGRect) -> Bool {
+    point.x >= windowBounds.minX && point.x < windowBounds.minX + lastWindowButtonAreaSize
+        && point.y >= windowBounds.minY && point.y < windowBounds.minY + lastWindowButtonAreaSize
 }
 
 // Info.plist identifies menu bar apps even while they show a Dock icon,
@@ -51,7 +62,6 @@ struct LastWindowFacts {
     var trackedWindowCount: Int
     var serverWindowCount: Int?
     var wasEverAccessory: Bool
-    var secondsSinceLaunchAtClose: TimeInterval
 }
 
 func shouldQuitAfterWindowClose(_ facts: LastWindowFacts, gameBundleID: String,
@@ -59,7 +69,6 @@ func shouldQuitAfterWindowClose(_ facts: LastWindowFacts, gameBundleID: String,
     facts.isRegular
         && !facts.isTerminated
         && !facts.wasEverAccessory
-        && facts.secondsSinceLaunchAtClose >= lastWindowLaunchGrace
         && !isExemptFromLastWindowQuit(bundleID: facts.bundleID,
                                       gameBundleID: gameBundleID, ownBundleID: ownBundleID)
         && facts.visibleWindowCount == 0

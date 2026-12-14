@@ -1,7 +1,8 @@
 // Harness for the quit-on-last-window rules (LastWindowRules.swift): which
-// window closes can start a quit check, which apps are never quit, which
-// bundles declare a menu bar app, and the final decision once the check has
-// counted the app's remaining windows.
+// window closes the user made by hand, which clicks are worth checking for a
+// close button, which apps are never quit, which bundles declare a menu bar
+// app, and the final decision once the check has counted the app's remaining
+// windows.
 //
 // Build and run: make test
 
@@ -29,8 +30,7 @@ let quittable = LastWindowFacts(
     visibleWindowCount: 0,
     trackedWindowCount: 0,
     serverWindowCount: 0,
-    wasEverAccessory: false,
-    secondsSinceLaunchAtClose: 60)
+    wasEverAccessory: false)
 
 func decide(_ facts: LastWindowFacts, game: String = gameID) -> Bool {
     shouldQuitAfterWindowClose(facts, gameBundleID: game, ownBundleID: selfID)
@@ -44,6 +44,7 @@ func exempt(_ id: String?, game: String = gameID) -> Bool {
 struct LastWindowRulesTests {
     static func main() {
         triggerTests()
+        buttonAreaTests()
         exemptionTests()
         menuBarBundleTests()
         decisionTests()
@@ -53,18 +54,42 @@ struct LastWindowRulesTests {
     }
 
     static func triggerTests() {
-        func trigger(standard: Bool = true, active: Bool = false, click: TimeInterval? = nil) -> Bool {
+        func trigger(standard: Bool = true, active: Bool = false,
+                     press: TimeInterval? = nil, shortcut: TimeInterval? = nil) -> Bool {
             closeCanTriggerQuit(closedWindowWasStandard: standard, wasActiveAtClose: active,
-                                secondsSinceClickOnApp: click)
+                                secondsSinceCloseButtonPress: press,
+                                secondsSinceCloseShortcut: shortcut)
         }
-        check(trigger(active: true), "trigger: standard window closed in the frontmost app")
-        check(!trigger(standard: false, active: true), "trigger: splash, dialog or palette never starts a check")
-        check(!trigger(), "trigger: a background app closing its own window never starts a check")
-        check(trigger(click: 0.05), "trigger: a click on a background window's close button")
-        check(!trigger(click: lastWindowClickLimit + 0.5),
-              "trigger: an older click on the app does not count")
-        check(!trigger(standard: false, click: 0.05),
-              "trigger: a click that closes a palette or dialog never starts a check")
+        check(trigger(press: 0.2), "trigger: the user clicked this window's close button, even behind another app")
+        check(trigger(active: true, shortcut: 0.05), "trigger: Command-W in the frontmost app")
+        check(!trigger(shortcut: 0.05), "trigger: Command-W went to another app")
+        check(!trigger(active: true),
+              "trigger: the frontmost app closed its own window, such as a sign-in window giving way to the main one")
+        check(!trigger(), "trigger: a background app closed its own window")
+        check(!trigger(press: lastWindowManualCloseLimit + 0.5), "trigger: an older close button press does not count")
+        check(!trigger(active: true, shortcut: lastWindowManualCloseLimit + 0.5),
+              "trigger: an older Command-W does not count")
+        check(!trigger(standard: false, press: 0.2), "trigger: closing a palette or dialog never starts a check")
+        check(!trigger(standard: false, active: true, shortcut: 0.05),
+              "trigger: Command-W on a palette or dialog never starts a check")
+    }
+
+    // Close buttons measured in real windows sit within the first few dozen
+    // points from the window's top-left corner, deeper under a tall toolbar.
+    static func buttonAreaTests() {
+        let window = CGRect(x: 100, y: 200, width: 800, height: 600)
+        check(isInWindowButtonArea(CGPoint(x: 116, y: 216), windowBounds: window),
+              "buttons: close button of a plain title bar")
+        check(isInWindowButtonArea(CGPoint(x: 123, y: 225), windowBounds: window),
+              "buttons: close button under a tall toolbar")
+        check(!isInWindowButtonArea(CGPoint(x: 500, y: 216), windowBounds: window),
+              "buttons: the middle of the title bar")
+        check(!isInWindowButtonArea(CGPoint(x: 116, y: 600), windowBounds: window),
+              "buttons: the window's content")
+        check(!isInWindowButtonArea(CGPoint(x: 90, y: 216), windowBounds: window),
+              "buttons: left of the window")
+        check(!isInWindowButtonArea(CGPoint(x: 116, y: 190), windowBounds: window),
+              "buttons: above the window")
     }
 
     static func exemptionTests() {
@@ -131,10 +156,6 @@ struct LastWindowRulesTests {
         f = quittable
         f.wasEverAccessory = true
         check(!decide(f), "decide: a menu bar app showing a Dock icon while its settings are open")
-
-        f = quittable
-        f.secondsSinceLaunchAtClose = lastWindowLaunchGrace / 2
-        check(!decide(f), "decide: a window closed during launch, such as a splash or sign-in window")
 
         f = quittable
         f.bundleID = "com.apple.finder"
