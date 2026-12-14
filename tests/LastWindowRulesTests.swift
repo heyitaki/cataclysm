@@ -29,6 +29,7 @@ let quittable = LastWindowFacts(
     isTerminated: false,
     isHidden: false,
     closeHidApp: false,
+    serverWindowCountAtClose: nil,
     visibleWindowCount: 0,
     trackedWindowCount: 0,
     serverWindowCount: 0,
@@ -81,6 +82,17 @@ struct LastWindowRulesTests {
         check(applies(shortcut(), closed: nil), "trigger: the app hid itself on Command-W")
         check(!applies(press(7, pid: 11), closed: nil), "trigger: an app hid after a close in another app")
         check(!applies(nil, closed: nil), "trigger: an app hid with no close, such as Command-H")
+
+        var answered = press(7)
+        answered.laterInput = true
+        check(applies(answered, closed: 7),
+              "trigger: the window closed after its save prompt was answered with a key or a click")
+        var typed = shortcut()
+        typed.laterInput = true
+        check(applies(typed, closed: 8), "trigger: Command-W, then a key answering the save prompt")
+        check(!applies(typed, closed: nil), "trigger: Command-W on a tab, then Command-H")
+        check(!applies(answered, closed: nil),
+              "trigger: a close button press, then Hide chosen from a menu")
     }
 
     // Close buttons measured in real windows sit within the first few dozen
@@ -186,11 +198,20 @@ struct LastWindowRulesTests {
             isTerminated: false,
             isHidden: true,
             closeHidApp: true,
+            serverWindowCountAtClose: 1,
             visibleWindowCount: 1,
             trackedWindowCount: 1,
             serverWindowCount: 0,
             wasEverAccessory: false)
         check(decide(hidden), "decide: the app hid its only window instead of closing it")
+
+        f = hidden
+        f.serverWindowCountAtClose = 2
+        check(!decide(f), "decide: the app hid with a window open on a Space Cataclysm never saw")
+
+        f = hidden
+        f.serverWindowCountAtClose = nil
+        check(!decide(f), "decide: the window count at the close is unknown")
 
         f = hidden
         f.visibleWindowCount = 0

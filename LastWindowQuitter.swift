@@ -15,10 +15,25 @@ private let lastManualClose = OSAllocatedUnfairLock<ManualClose<AXUIElement>?>(u
 
 func noteKeyDown(closesWindow: Bool) {
     precondition(Thread.isMainThread)
-    let app = closesWindow ? NSWorkspace.shared.frontmostApplication : nil
-    lastManualClose.withLockUnchecked { close in
-        close = app.map {
-            ManualClose(pid: $0.processIdentifier, window: nil, time: CFAbsoluteTimeGetCurrent())
+    guard closesWindow else {
+        lastManualClose.withLockUnchecked { $0?.laterInput = true }
+        return
+    }
+    let close = NSWorkspace.shared.frontmostApplication.map {
+        ManualClose<AXUIElement>(pid: $0.processIdentifier, window: nil, time: CFAbsoluteTimeGetCurrent())
+    }
+    lastManualClose.withLockUnchecked { $0 = close }
+    if let close { recordServerWindowCount(pid: close.pid, time: close.time) }
+}
+
+// Count at the close because hiding removes every server window,
+// including windows on Spaces AX never listed.
+private func recordServerWindowCount(pid: pid_t, time: CFAbsoluteTime) {
+    DispatchQueue.main.async {
+        let count = serverWindowCount(pid: pid)
+        lastManualClose.withLockUnchecked { close in
+            guard close?.pid == pid, close?.time == time else { return }
+            close?.serverWindowCountAtClose = count
         }
     }
 }
@@ -140,8 +155,9 @@ final class LastWindowQuitter {
                             let pid = app.processIdentifier
                             guard let watched = self.apps[pid], watched.app == app,
                                   watched.observer != nil, watched.windows.values.contains(true),
-                                  self.take(pid, closedWindow: nil) else { return }
-                            self.scheduleCheck(watched, closeHidApp: true)
+                                  let close = self.take(pid, closedWindow: nil) else { return }
+                            self.scheduleCheck(watched, closeHidApp: true,
+                                               serverWindowCountAtClose: close.serverWindowCountAtClose)
                         } else {
                             self.watch(app, generation: generation)
                         }
@@ -172,7 +188,8 @@ final class LastWindowQuitter {
         }
     }
 
-    private func check(_ watched: WatchedApp, closedAt: CFAbsoluteTime, closeHidApp: Bool) {
+    private func check(_ watched: WatchedApp, closedAt: CFAbsoluteTime, closeHidApp: Bool,
+                       serverWindowCountAtClose: Int?) {
         guard apps[watched.app.processIdentifier] === watched else { return }
         watched.pendingCheck = nil
         let windows = rescan(watched)
@@ -190,6 +207,7 @@ final class LastWindowQuitter {
                 isTerminated: app.isTerminated,
                 isHidden: app.isHidden,
                 closeHidApp: closeHidApp,
+                serverWindowCountAtClose: serverWindowCountAtClose,
                 visibleWindowCount: visibleWindowCount,
                 trackedWindowCount: trackedWindowCount,
                 serverWindowCount: nil,
@@ -236,8 +254,8 @@ final class LastWindowQuitter {
         } else if notification as String == kAXUIElementDestroyedNotification {
             guard let wasStandard = watched.windows.removeValue(forKey: element) else { return }
             guard CFAbsoluteTimeGetCurrent() - lastIdleWake < lastWindowCallbackLagLimit else { return }
-            guard wasStandard, take(pid, closedWindow: element) else { return }
-            scheduleCheck(watched, closeHidApp: false)
+            guard wasStandard, take(pid, closedWindow: element) != nil else { return }
+            scheduleCheck(watched, closeHidApp: false, serverWindowCountAtClose: nil)
         }
     }
 
@@ -300,13 +318,15 @@ final class LastWindowQuitter {
         return windows
     }
 
-    private func scheduleCheck(_ watched: WatchedApp, closeHidApp: Bool) {
+    private func scheduleCheck(_ watched: WatchedApp, closeHidApp: Bool,
+                               serverWindowCountAtClose: Int?) {
         let closedAt = CFAbsoluteTimeGetCurrent()
         watched.pendingCheck?.invalidate()
         watched.pendingCheck = Timer.scheduledTimer(withTimeInterval: lastWindowQuitDelay, repeats: false) {
             [weak self, weak watched] _ in
             guard let self, let watched else { return }
-            self.check(watched, closedAt: closedAt, closeHidApp: closeHidApp)
+            self.check(watched, closedAt: closedAt, closeHidApp: closeHidApp,
+                       serverWindowCountAtClose: serverWindowCountAtClose)
         }
     }
 
@@ -370,6 +390,7 @@ final class LastWindowQuitter {
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     if let tap = quitter.clickTap { CGEvent.tapEnable(tap: tap, enable: true) }
                 } else if type == .leftMouseDown {
+                    lastManualClose.withLockUnchecked { $0?.laterInput = true }
                     let time = CFAbsoluteTimeGetCurrent()
                     let pid = pid_t(event.getIntegerValueField(.eventTargetUnixProcessID))
                     guard let watched = quitter.apps[pid], watched.observer != nil,
@@ -404,6 +425,7 @@ final class LastWindowQuitter {
                     lastManualClose.withLockUnchecked {
                         $0 = ManualClose(pid: pid, window: window, time: time)
                     }
+                    recordServerWindowCount(pid: pid, time: time)
                 }
                 return Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
@@ -425,12 +447,12 @@ final class LastWindowQuitter {
         clickTapSource = nil
     }
 
-    private func take(_ pid: pid_t, closedWindow: AXUIElement?) -> Bool {
+    private func take(_ pid: pid_t, closedWindow: AXUIElement?) -> ManualClose<AXUIElement>? {
         lastManualClose.withLockUnchecked { close in
             guard manualClose(close, appliesTo: pid, closedWindow: closedWindow,
-                              now: CFAbsoluteTimeGetCurrent()) else { return false }
-            close = nil
-            return true
+                              now: CFAbsoluteTimeGetCurrent()) else { return nil }
+            defer { close = nil }
+            return close
         }
     }
 

@@ -16,13 +16,19 @@ struct ManualClose<Window: Equatable> {
     var pid: pid_t
     var window: Window?  // The pressed close button's window, nil for Command-W.
     var time: CFAbsoluteTime
+
+    // Save-prompt replies can precede destruction, but a hide must follow
+    // the close without other input.
+    var laterInput = false
+    var serverWindowCountAtClose: Int? = nil
 }
 
 func manualClose<Window>(_ close: ManualClose<Window>?, appliesTo pid: pid_t,
                          closedWindow: Window?, now: CFAbsoluteTime) -> Bool {
     guard let close, close.pid == pid,
           now - close.time < lastWindowManualCloseLimit else { return false }
-    if let window = close.window, let closedWindow { return window == closedWindow }
+    guard let closedWindow else { return !close.laterInput }
+    if let window = close.window { return window == closedWindow }
     return true
 }
 
@@ -65,6 +71,7 @@ struct LastWindowFacts {
     var isTerminated: Bool
     var isHidden: Bool
     var closeHidApp: Bool
+    var serverWindowCountAtClose: Int?
     var visibleWindowCount: Int?
     var trackedWindowCount: Int
     var serverWindowCount: Int?
@@ -79,6 +86,7 @@ func shouldQuitAfterWindowClose(_ facts: LastWindowFacts, gameBundleID: String,
           facts.serverWindowCount == 0 else { return false }
     if facts.closeHidApp {
         return facts.isHidden
+            && facts.serverWindowCountAtClose == 1
             && (facts.visibleWindowCount.map { $0 <= 1 } ?? false)
             && facts.trackedWindowCount <= 1
     }

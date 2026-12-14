@@ -365,7 +365,7 @@ let keyCallback: CGEventTapCallBack = { _, type, event, _ in
     }
 
     // Observe the delivered shortcut so remapped keys count as the app sees them.
-    // Any other key cancels a pending close.
+    // Other keys rule out a hide, but may answer a close's save prompt.
     let wKeycode: Int64 = 13
     if type == .keyDown, !isRepeat {
         noteKeyDown(closesWindow: event.getIntegerValueField(.keyboardEventKeycode) == wKeycode
